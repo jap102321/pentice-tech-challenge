@@ -1,0 +1,5 @@
+- 2026-12-14 16:30 -> 17:05 -0500 | PLANNING | Read the brief and found the hard parts: exactly-once delivery is not possible over a network, so at-least-once + dedup on the device; atomic code reservation with async reads/writes; outbox so a crash can't lose a confirmation; idempotent POST; brute-force risk on GET /:code. Wrote questions to the team with default answers.
+- 2026-12-14 18:09 -> 18:12 -0500 | PLANNING | Final defaults for the open questions, set up the time log.
+- 2026-12-14 18:13 -0500 | PHASE_START | Phase 0: project setup, npm scripts, README
+- 2026-12-14 18:14 -0500 | PHASE_END | Phase 0 ready for review: package.json + scripts, tsconfig, app/server/config skeleton, README
+- 2026-12-14 18:19 -0500 | APPROVED | Phase 0 approved
