@@ -27,6 +27,8 @@ Config is read from environment variables:
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PORT` | `3000` | Port of the booking API |
+| `RATE_LIMIT_MAX` | `30` | GET /:code requests allowed per minute, per IP |
+| `MASK_GUEST_CONTACT` | `false` | `true` returns the guest contact masked (`a***@example.com`) |
 
 ## ASSUMPTIONS
 

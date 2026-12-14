@@ -3,3 +3,6 @@
 - 2026-12-14 18:13 -0500 | PHASE_START | Phase 0: project setup, npm scripts, README
 - 2026-12-14 18:14 -0500 | PHASE_END | Phase 0 ready for review: package.json + scripts, tsconfig, app/server/config skeleton, README
 - 2026-12-14 18:19 -0500 | APPROVED | Phase 0 approved
+- 2026-12-14 18:19 -0500 | PHASE_START | Phase 1: codes, mutex, MemoryStore, POST /bookings, GET /:code with rate limit
+- 2026-12-14 18:21 -0500 | PHASE_END | Phase 1 ready for review: code generator, mutex, MemoryStore, POST /bookings, GET /:code with rate limit, 14 tests passing
+- 2026-12-14 18:28 -0500 | APPROVED | Phase 1 approved
