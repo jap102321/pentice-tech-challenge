@@ -2,6 +2,12 @@ export interface Config {
   port: number;
   rateLimitMax: number; // GET /:code requests per minute, per IP
   maskGuestContact: boolean;
+  guestWebhookUrl: string;
+  workerIntervalMs: number;
+  // How long a sent message waits for its ack (the lease). Also the timeout of the webhook request.
+  ackTimeoutMs: number;
+  backoffBaseMs: number;
+  backoffCapMs: number;
 }
 
 // Config comes only from environment variables. Tests pass their own object.
@@ -10,6 +16,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: int(env, "PORT", 3000),
     rateLimitMax: int(env, "RATE_LIMIT_MAX", 30),
     maskGuestContact: env.MASK_GUEST_CONTACT === "true",
+    guestWebhookUrl: env.GUEST_WEBHOOK_URL ?? "http://localhost:4000/webhook",
+    workerIntervalMs: int(env, "WORKER_INTERVAL_MS", 500),
+    ackTimeoutMs: int(env, "ACK_TIMEOUT_MS", 5000),
+    backoffBaseMs: int(env, "BACKOFF_BASE_MS", 1000),
+    backoffCapMs: int(env, "BACKOFF_CAP_MS", 60_000),
   };
 }
 

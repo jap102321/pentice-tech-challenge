@@ -22,13 +22,41 @@ curl localhost:4000/inbox     # what the guest received, with the code
 curl localhost:3000/<code>    # booking details for that code
 ```
 
-Config is read from environment variables:
+The fake guest device can misbehave. Set the mode when it starts (`GUEST_MODE=offline npm run guest`) or while it runs:
+
+```
+curl -X POST localhost:4000/admin/mode -H "content-type: application/json" -d '{"mode":"offline"}'
+```
+
+| Mode | What the device does |
+| --- | --- |
+| `online` | Answers 200, shows the message, sends the ack |
+| `offline` | Answers 503, shows nothing |
+| `no_ack` | Shows the message but never sends an ack |
+| `lose_first_ack` | Shows the message, but the first ack of each message is lost |
+| `slow` | Waits `GUEST_SLOW_MS` before it answers, longer than the server waits |
+
+Config is read from environment variables. For the booking API:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PORT` | `3000` | Port of the booking API |
 | `RATE_LIMIT_MAX` | `30` | GET /:code requests allowed per minute, per IP |
 | `MASK_GUEST_CONTACT` | `false` | `true` returns the guest contact masked (`a***@example.com`) |
+| `GUEST_WEBHOOK_URL` | `http://localhost:4000/webhook` | Where confirmations are sent |
+| `WORKER_INTERVAL_MS` | `500` | How often the delivery worker looks for work |
+| `ACK_TIMEOUT_MS` | `5000` | How long a sent message waits for its ack before it is retried |
+| `BACKOFF_BASE_MS` | `1000` | First retry delay (it doubles on each attempt) |
+| `BACKOFF_CAP_MS` | `60000` | Longest retry delay |
+
+For the fake guest device:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `GUEST_PORT` | `4000` | Port of the guest device |
+| `GUEST_MODE` | `online` | One of the modes above |
+| `SERVER_URL` | `http://localhost:3000` | Where the device sends its acks |
+| `GUEST_SLOW_MS` | `6000` | How long the device waits in `slow` mode |
 
 ## ASSUMPTIONS
 
@@ -39,7 +67,7 @@ I asked the team about duplicate POSTs, delivery semantics, GET /:code exposure 
 - **Duplicate POSTs.** POST /bookings is idempotent by `reservationId`. Same payload returns 200 with the current status and no new code. A different payload returns 409. A new booking returns 202. The code is never in the response. Trade-off: clients can retry safely, but a booking can't be changed by posting it again.
 - **Outbox.** The booking and its delivery record are saved in the same atomic write, and the POST handler never sends anything itself. Trade-off: the first send waits for the next worker tick (up to 500 ms), but a crash can't leave a booking without a delivery.
 - **Delivery record.** Each message has its own record with status, attempts, next attempt time, lease, last error and timestamps. Trade-off: more state to keep correct, but every delivery can be inspected and survives a restart.
-- **Delivery worker.** Runs every 500 ms. It marks a message "in flight" with a lease before sending, so the same message is never sent twice at the same time. A 2xx from the device only means the request arrived, it is not an ack. Failures and expired leases are retried forever with exponential backoff and full jitter (base 1 s, cap 60 s). Trade-off: a guest that never acks is retried forever, about once a minute.
+- **Delivery worker.** Runs every 500 ms. It marks a message "in flight" with a lease before sending, so the same message is never sent twice at the same time. A 2xx from the device only means the request arrived, it is not an ack. If the send fails, or no ack comes before the lease ends (5 s), the message goes back to pending and is retried forever with exponential backoff and full jitter (base 1 s, cap 60 s). Trade-off: a guest that never acks is retried forever, about once a minute.
 - **Ack.** The device calls POST /deliveries/:messageId/ack. It is idempotent and a late ack still counts. Trade-off: there is no auth on the ack, the only protection is that the message id is a random UUID that can't be guessed.
 - **Never deliver twice.** Exactly-once delivery is not possible over a network. The server delivers at least once and the guest device drops duplicates by message id. Trade-off: the guarantee depends on the device remembering the ids it has seen.
 - **GET /:code.** Checks the format (400), then returns the booking with its delivery status (200) or 404. Only this route is rate limited (30 requests per minute per IP by default). `MASK_GUEST_CONTACT=true` hides most of the guest contact. Trade-off: anyone who has the code can read the booking, and the rate limit slows down guessing but does not stop an attacker with many IPs.

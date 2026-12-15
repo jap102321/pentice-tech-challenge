@@ -5,15 +5,48 @@ export interface Booking {
   createdAt: number; // epoch ms
 }
 
+// One confirmation message on its way to the guest. It is saved in the same
+// write as its booking (outbox), so a booking can't exist without it.
+export interface Delivery {
+  messageId: string;
+  code: string;
+  reservationId: string;
+  guest: string;
+  // pending: waits for nextAttemptAt. in_flight: sent, waits for the ack until leaseUntil.
+  status: "pending" | "in_flight" | "delivered";
+  attempts: number;
+  nextAttemptAt: number;
+  leaseUntil: number | null;
+  lastError: string | null;
+  createdAt: number;
+  deliveredAt: number | null;
+}
+
+export interface BookingRecord {
+  booking: Booking;
+  delivery: Delivery;
+}
+
 export type CreateResult =
   | { ok: true }
   | { ok: false; conflict: "code" }
-  | { ok: false; conflict: "reservationId"; existing: Booking };
+  | { ok: false; conflict: "reservationId"; existing: BookingRecord };
 
+// Every write is one atomic step. Reads return copies, never the stored objects.
 export interface BookingStore {
-  // Saves the booking only if both its code and its reservationId are free.
-  // The check and the write are one atomic step. On a reservationId conflict
-  // it returns the booking that is already there, so the caller needs no second read.
-  createBooking(booking: Booking): Promise<CreateResult>;
-  getByCode(code: string): Promise<Booking | undefined>;
+  // Saves the booking and its delivery only if both the code and the
+  // reservationId are free. On a reservationId conflict it returns the record
+  // that is already there, so the caller needs no second read.
+  createBooking(booking: Booking, delivery: Delivery): Promise<CreateResult>;
+  getByCode(code: string): Promise<BookingRecord | undefined>;
+
+  // Marks every pending delivery that is due as in_flight with this lease, and returns them.
+  claimDueDeliveries(now: number, leaseUntil: number): Promise<Delivery[]>;
+  // Deliveries that were sent but got no ack before their lease ended.
+  listExpiredLeases(now: number): Promise<Delivery[]>;
+  // Puts a failed attempt back to pending. `attempts` names the attempt that
+  // failed: the call does nothing if the delivery was acked or sent again since.
+  retryLater(messageId: string, attempts: number, nextAttemptAt: number, error: string): Promise<void>;
+  // Marks the delivery as delivered, from any status. False if the messageId is unknown.
+  ackDelivery(messageId: string, now: number): Promise<boolean>;
 }

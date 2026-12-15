@@ -26,9 +26,11 @@ async function setup(options: { config?: Partial<Config>; nextCode?: () => strin
   const post = (payload: object) => app.inject({ method: "POST", url: "/bookings", payload });
   const get = (code: string) => app.inject({ method: "GET", url: `/${code}` });
   // The bookings that were really saved, found through the generated codes.
-  const saved = async () =>
-    (await Promise.all([...new Set(codes)].map((code) => store.getByCode(code)))).filter((b) => b !== undefined);
-  return { codes, post, get, saved };
+  const saved = async () => {
+    const records = await Promise.all([...new Set(codes)].map((code) => store.getByCode(code)));
+    return records.flatMap((record) => (record ? [record.booking] : []));
+  };
+  return { app, codes, post, get, saved };
 }
 
 describe("POST /bookings", () => {
@@ -110,7 +112,8 @@ describe("POST /bookings", () => {
 });
 
 describe("GET /:code", () => {
-  it("returns the booking, ignoring the case of the code", async () => {
+  // No worker runs in this file, so the delivery saved with the booking stays pending.
+  it("returns the booking and its delivery, ignoring the case of the code", async () => {
     const { post, get } = await setup({ nextCode: () => "ab12z" });
     await post(ana);
 
@@ -122,6 +125,7 @@ describe("GET /:code", () => {
       reservationId: "R123",
       guest: "ana@example.com",
       createdAt: "2026-01-01T10:00:00.000Z",
+      delivery: { status: "pending", attempts: 0, deliveredAt: null },
     });
   });
 
@@ -153,5 +157,14 @@ describe("GET /:code", () => {
 
     expect((await get("zzzzz")).statusCode).toBe(429);
     expect((await post(ana)).statusCode).toBe(202);
+  });
+
+  // Fastify adds a HEAD route to every GET route, and the rate limiter counts it
+  // apart. HEAD would be a second, separate budget for guessing codes.
+  it("has no HEAD route that could be used to guess codes", async () => {
+    const { app, post } = await setup({ nextCode: () => "ab12z" });
+    await post(ana);
+
+    expect((await app.inject({ method: "HEAD", url: "/ab12z" })).statusCode).toBe(404);
   });
 });

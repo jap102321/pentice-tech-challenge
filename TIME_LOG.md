@@ -6,3 +6,6 @@
 - 2026-12-14 18:19 -0500 | PHASE_START | Phase 1: codes, mutex, MemoryStore, POST /bookings, GET /:code with rate limit
 - 2026-12-14 18:21 -0500 | PHASE_END | Phase 1 ready for review: code generator, mutex, MemoryStore, POST /bookings, GET /:code with rate limit, 14 tests passing
 - 2026-12-14 18:28 -0500 | APPROVED | Phase 1 approved
+- 2026-12-14 18:28 -0500 | PHASE_START | Phase 2: outbox, worker, backoff, ack endpoint, guest simulator
+- 2026-12-14 18:33 -0500 | PHASE_END | Phase 2 ready for review: outbox, delivery worker, backoff, ack endpoint, guest simulator, plus a Phase 1 fix (HEAD route got around the rate limit), 25 tests passing
+- 2026-12-14 19:11 -0500 | APPROVED | Phase 2 approved
