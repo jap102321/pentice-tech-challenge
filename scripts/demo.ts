@@ -4,8 +4,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { buildApp } from "../src/app";
 import { loadConfig } from "../src/config";
-import { createWebhookChannel } from "../src/delivery/webhookChannel";
+import { createWebhookChannel, type GuestMessage } from "../src/delivery/webhookChannel";
 import { startDeliveryWorker } from "../src/delivery/worker";
+import { generateCode } from "../src/domain/code";
 import { buildGuestSim } from "../src/guest-sim/server";
 import { createMemoryStore } from "../src/store/MemoryStore";
 
@@ -44,9 +45,9 @@ setTimeout(() => {
 
 // --- start the booking API, its delivery worker and the guest device
 
-let messageId = ""; // learned from the worker's first log line
+let code = ""; // remembered here, because the API never returns it
 const store = createMemoryStore();
-const app = await buildApp({ config, store });
+const app = await buildApp({ config, store, generateCode: () => (code = generateCode()) });
 const api = await app.listen({ port: 0, host: "127.0.0.1" });
 const guest = buildGuestSim({ serverUrl: api, secret: config.webhookSecret, mode: "offline" });
 const device = await guest.listen({ port: 0, host: "127.0.0.1" });
@@ -57,8 +58,7 @@ const worker = startDeliveryWorker({
   // The worker's own log lines, printed as plain text instead of JSON.
   log: {
     info(details: unknown, message?: string) {
-      const { attempt, reason, ...rest } = details as { messageId: string; attempt: number; reason?: string };
-      messageId = rest.messageId;
+      const { attempt, reason } = details as { attempt: number; reason?: string };
       say("worker", `attempt ${attempt}: ${message}${reason ? ` (${reason})` : ""}`);
     },
     error: (_details: unknown, message?: string) => say("worker", `ERROR: ${message}`),
@@ -70,12 +70,7 @@ interface DeliveryStatus {
   attempts: number;
   lastError: string | null;
 }
-interface InboxMessage {
-  confirmationCode: string;
-  reservationId: string;
-}
-const delivery = async () => (await call<DeliveryStatus>("GET", `${api}/deliveries/${messageId}`)).body;
-const inbox = async () => (await call<InboxMessage[]>("GET", `${device}/inbox`)).body;
+const inbox = async () => (await call<GuestMessage[]>("GET", `${device}/inbox`)).body;
 
 say("demo", `booking API on ${api}, guest device on ${device}`);
 say("demo", `ack timeout ${config.ackTimeoutMs} ms, retry backoff ${config.backoffBaseMs} to ${config.backoffCapMs} ms`);
@@ -86,6 +81,8 @@ step("1. The guest device is offline. A booking comes in.");
 const booking = { reservationId: "R-1001", guest: "ana@example.com" };
 const created = await call("POST", `${api}/bookings`, booking);
 say("client", `POST /bookings -> ${created.status} ${JSON.stringify(created.body)}  (no code in the answer)`);
+const { messageId } = (await store.getByCode(code))!.delivery;
+const delivery = async () => (await call<DeliveryStatus>("GET", `${api}/deliveries/${messageId}`)).body;
 
 const failing = await until(delivery, (d) => d.attempts >= 3 && d.status === "pending");
 say("client", `GET /deliveries/:messageId -> ${failing.status}, ${failing.attempts} attempts, last error: ${failing.lastError}`);

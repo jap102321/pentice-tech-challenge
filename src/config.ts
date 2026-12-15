@@ -20,27 +20,38 @@ export interface Config {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const store = env.STORE ?? "file";
   if (store !== "file" && store !== "memory") throw new Error(`STORE must be "file" or "memory", got "${store}"`);
+  const backoffBaseMs = readNumber(env, "BACKOFF_BASE_MS", 1000, 10);
 
   return {
-    port: int(env, "PORT", 3000),
+    port: readNumber(env, "PORT", 3000, 1, 65_535),
     store,
     storeFile: env.STORE_FILE ?? "data/bookings.json",
-    rateLimitMax: int(env, "RATE_LIMIT_MAX", 30),
+    rateLimitMax: readNumber(env, "RATE_LIMIT_MAX", 30, 1),
     maskGuestContact: env.MASK_GUEST_CONTACT === "true",
     guestWebhookUrl: env.GUEST_WEBHOOK_URL ?? "http://localhost:4000/webhook",
-    webhookSecret: env.WEBHOOK_SECRET ?? DEV_WEBHOOK_SECRET,
-    workerIntervalMs: int(env, "WORKER_INTERVAL_MS", 500),
-    ackTimeoutMs: int(env, "ACK_TIMEOUT_MS", 5000),
-    backoffBaseMs: int(env, "BACKOFF_BASE_MS", 1000),
-    backoffCapMs: int(env, "BACKOFF_CAP_MS", 60_000),
+    webhookSecret: readSecret(env),
+    workerIntervalMs: readNumber(env, "WORKER_INTERVAL_MS", 500, 10),
+    ackTimeoutMs: readNumber(env, "ACK_TIMEOUT_MS", 5000, 100),
+    backoffBaseMs,
+    backoffCapMs: readNumber(env, "BACKOFF_CAP_MS", 60_000, backoffBaseMs), // a cap below the base makes no sense
   };
 }
 
-// Fail at startup on a bad value, instead of running with NaN.
-function int(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
-  const raw = env[name];
-  if (raw === undefined) return fallback;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0) throw new Error(`${name} must be a whole number, got "${raw}"`);
+// The longest wait a Node timer can do. Anything above it fires at once.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// Fail at startup on a bad value, instead of running with NaN or a useless number.
+export function readNumber(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max = MAX_TIMER_MS): number {
+  const value = Number(env[name] ?? fallback);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be a whole number from ${min} to ${max}, got "${env[name] ?? fallback}"`);
+  }
   return value;
+}
+
+// An empty secret would sign every webhook with a key that anyone can guess.
+export function readSecret(env: NodeJS.ProcessEnv): string {
+  const secret = env.WEBHOOK_SECRET ?? DEV_WEBHOOK_SECRET;
+  if (secret.trim() === "") throw new Error("WEBHOOK_SECRET must not be empty");
+  return secret;
 }

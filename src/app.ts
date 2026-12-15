@@ -1,9 +1,8 @@
-import { randomUUID } from "node:crypto";
 import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import type { Config } from "./config";
-import { generateCode, parseCode } from "./domain/code";
-import type { Booking, BookingStore, Delivery } from "./store/BookingStore";
+import { CODE_RULE, generateCode, parseCode } from "./domain/code";
+import { type Booking, type BookingStore, pendingDelivery } from "./store/BookingStore";
 
 const MAX_CODE_ATTEMPTS = 10;
 
@@ -11,7 +10,8 @@ const bookingBodySchema = {
   type: "object",
   required: ["reservationId", "guest"],
   properties: {
-    reservationId: { type: "string", minLength: 1, maxLength: 100 },
+    // Not blank, and no white space at the start or the end: " R123" is a typo, not another reservation.
+    reservationId: { type: "string", maxLength: 100, pattern: "^\\S([\\s\\S]*\\S)?$" },
     guest: { type: "string", minLength: 1, maxLength: 320 },
   },
 } as const;
@@ -73,7 +73,7 @@ export async function buildApp(deps: AppDeps) {
   // There is no auth: the messageId is a random UUID, so it can't be guessed.
   app.post<{ Params: { messageId: string } }>("/deliveries/:messageId/ack", async (request) => {
     const { messageId } = request.params;
-    if (!(await store.ackDelivery(messageId, now()))) throw httpError(404, "No delivery with this messageId");
+    if (!(await store.ackDelivery(messageId, now()))) throw deliveryNotFound();
     request.log.info({ messageId }, "delivery acked");
     return { messageId, status: "delivered" };
   });
@@ -82,7 +82,7 @@ export async function buildApp(deps: AppDeps) {
   // confirmation code is left out: it only travels to the guest.
   app.get<{ Params: { messageId: string } }>("/deliveries/:messageId", async (request) => {
     const delivery = await store.getDelivery(request.params.messageId);
-    if (!delivery) throw httpError(404, "No delivery with this messageId");
+    if (!delivery) throw deliveryNotFound();
     return {
       messageId: delivery.messageId,
       reservationId: delivery.reservationId,
@@ -100,7 +100,7 @@ export async function buildApp(deps: AppDeps) {
     { config: { rateLimit: { max: config.rateLimitMax, timeWindow: "1 minute" } } },
     async (request) => {
       const code = parseCode(request.params.code);
-      if (!code) throw httpError(400, "A code is 5 letters or digits");
+      if (!code) throw httpError(400, CODE_RULE);
 
       const record = await store.getByCode(code);
       if (!record) throw httpError(404, "No booking with this code");
@@ -119,22 +119,6 @@ export async function buildApp(deps: AppDeps) {
   return app;
 }
 
-function pendingDelivery(booking: Booking): Delivery {
-  return {
-    messageId: randomUUID(),
-    code: booking.code,
-    reservationId: booking.reservationId,
-    guest: booking.guest,
-    status: "pending",
-    attempts: 0,
-    nextAttemptAt: booking.createdAt, // due at once
-    leaseUntil: null,
-    lastError: null,
-    createdAt: booking.createdAt,
-    deliveredAt: null,
-  };
-}
-
 // Times are stored as epoch ms and shown as ISO strings.
 function iso(time: number | null) {
   return time === null ? null : new Date(time).toISOString();
@@ -144,6 +128,8 @@ function iso(time: number | null) {
 function httpError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
 }
+
+const deliveryNotFound = () => httpError(404, "No delivery with this messageId");
 
 // "ana@example.com" -> "a***@example.com". Without an "@" only the first character is kept.
 function maskContact(contact: string): string {

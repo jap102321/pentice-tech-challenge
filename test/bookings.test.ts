@@ -155,6 +155,24 @@ describe("POST /bookings", () => {
     expect((await post({ reservationId: "R123", guest: true })).statusCode).toBe(400);
     expect(await saved()).toEqual([]);
   });
+
+  it("returns 400 for a reservationId that is blank or has white space around it", async () => {
+    const { post, saved } = await setup();
+
+    for (const reservationId of ["", " ", " R123", "R123 ", "\tR123", "R123\n"]) {
+      expect((await post({ ...ana, reservationId })).statusCode).toBe(400);
+    }
+    expect(await saved()).toEqual([]);
+  });
+
+  it("compares the reservationId exactly, so another case is another reservation", async () => {
+    const { post, saved } = await setup();
+
+    for (const reservationId of ["R123", "r123", "R 123", "7"]) {
+      expect((await post({ ...ana, reservationId })).statusCode).toBe(202);
+    }
+    expect(await saved()).toHaveLength(4);
+  });
 });
 
 describe("GET /:code", () => {
@@ -179,7 +197,9 @@ describe("GET /:code", () => {
     const { get } = await setup();
 
     for (const code of ["abc", "abcdef", "ab-12"]) {
-      expect((await get(code)).statusCode).toBe(400);
+      const response = await get(code);
+      expect(response.statusCode).toBe(400);
+      expect(response.json().message).toBe("A code is 5 characters from abcdefghijklmnopqrstuvwxyz0123456789");
     }
   });
 

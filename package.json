@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "guest": "tsx watch src/guest-sim/server.ts",
+    "guest": "tsx watch src/guest-sim/main.ts",
     "test": "vitest run",
     "demo": "tsx scripts/demo.ts",
     "typecheck": "tsc --noEmit"

@@ -1,15 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import Fastify, { type FastifyRequest } from "fastify";
-import { DEV_WEBHOOK_SECRET, isSignedBy, SIGNATURE_HEADER } from "../delivery/signature";
+import { isSignedBy, SIGNATURE_HEADER } from "../delivery/signature";
+import type { GuestMessage } from "../delivery/webhookChannel";
 
 export const MODES = ["online", "offline", "no_ack", "lose_first_ack", "slow"] as const;
 export type Mode = (typeof MODES)[number];
 
-interface Message {
-  messageId: string;
-  confirmationCode: string;
-  reservationId: string;
-}
+export const DEFAULT_SLOW_MS = 6000;
+const ACK_REQUEST_TIMEOUT_MS = 5000;
 
 const messageSchema = {
   type: "object",
@@ -31,10 +29,10 @@ export interface GuestSimOptions {
 
 // A fake guest device. It gets confirmations on POST /webhook and acks them to
 // the booking server. GET /inbox is what the guest really saw.
-export function buildGuestSim({ serverUrl, secret, slowMs = 6000, logger = false, ...options }: GuestSimOptions) {
+export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, logger = false, ...options }: GuestSimOptions) {
   let mode = options.mode ?? "online";
   const seen = new Set<string>();
-  const inbox: Message[] = [];
+  const inbox: GuestMessage[] = [];
   // After a request is cut off, fetch opens a spare connection and sends nothing
   // on it. A normal close would wait for that connection, so close them all.
   const app = Fastify({ logger, forceCloseConnections: true });
@@ -51,7 +49,7 @@ export function buildGuestSim({ serverUrl, secret, slowMs = 6000, logger = false
   async function ack(messageId: string) {
     try {
       const url = `${serverUrl}/deliveries/${encodeURIComponent(messageId)}/ack`;
-      const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(5000) });
+      const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(ACK_REQUEST_TIMEOUT_MS) });
       await response.body?.cancel();
     } catch (error) {
       // Nothing to repair here: with no ack the server sends the message again, and we ack again.
@@ -59,7 +57,7 @@ export function buildGuestSim({ serverUrl, secret, slowMs = 6000, logger = false
     }
   }
 
-  app.post<{ Body: Message }>("/webhook", { schema: { body: messageSchema } }, async (request, reply) => {
+  app.post<{ Body: GuestMessage }>("/webhook", { schema: { body: messageSchema } }, async (request, reply) => {
     if (mode === "offline") return reply.code(503).send({ error: "guest device is offline" });
     // Only the booking server knows the secret. Anything else is not shown to the guest.
     if (!isSignedBy(secret, rawBodies.get(request) ?? "", request.headers[SIGNATURE_HEADER])) {
@@ -95,19 +93,4 @@ export function buildGuestSim({ serverUrl, secret, slowMs = 6000, logger = false
   app.get("/inbox", async () => inbox);
 
   return app;
-}
-
-// Runs only when this file is started directly (npm run guest), not when a test imports it.
-if (import.meta.main) {
-  const mode = (process.env.GUEST_MODE ?? "online") as Mode;
-  if (!MODES.includes(mode)) throw new Error(`GUEST_MODE must be one of: ${MODES.join(", ")}`);
-
-  const guest = buildGuestSim({
-    serverUrl: process.env.SERVER_URL ?? "http://localhost:3000",
-    secret: process.env.WEBHOOK_SECRET ?? DEV_WEBHOOK_SECRET,
-    mode,
-    slowMs: Number(process.env.GUEST_SLOW_MS ?? 6000),
-    logger: true,
-  });
-  await guest.listen({ port: Number(process.env.GUEST_PORT ?? 4000) });
 }

@@ -11,7 +11,6 @@ const delivery: Delivery = {
   messageId: "m1",
   code: "ab12z",
   reservationId: "R123",
-  guest: "ana@example.com",
   status: "pending",
   attempts: 0,
   nextAttemptAt: 1000,

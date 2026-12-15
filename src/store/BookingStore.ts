@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export interface Booking {
   code: string; // lowercase
   reservationId: string;
@@ -6,12 +8,12 @@ export interface Booking {
 }
 
 // One confirmation message on its way to the guest. It is saved in the same
-// write as its booking (outbox), so a booking can't exist without it.
+// write as its booking (outbox), so a booking can't exist without it. It keeps
+// its own code and reservationId, so the worker can send it with no second read.
 export interface Delivery {
   messageId: string;
   code: string;
   reservationId: string;
-  guest: string;
   // pending: waits for nextAttemptAt. in_flight: sent, waits for the ack until leaseUntil.
   status: "pending" | "in_flight" | "delivered";
   attempts: number;
@@ -20,6 +22,22 @@ export interface Delivery {
   lastError: string | null;
   createdAt: number;
   deliveredAt: number | null;
+}
+
+// The first state of the delivery of a new booking.
+export function pendingDelivery(booking: Booking): Delivery {
+  return {
+    messageId: randomUUID(),
+    code: booking.code,
+    reservationId: booking.reservationId,
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: booking.createdAt, // due at once
+    leaseUntil: null,
+    lastError: null,
+    createdAt: booking.createdAt,
+    deliveredAt: null,
+  };
 }
 
 export interface BookingRecord {
