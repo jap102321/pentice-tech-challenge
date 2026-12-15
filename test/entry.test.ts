@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { scripts } from "../package.json";
+import { buildGuestSim } from "../src/guest-sim/server";
+import { tempStoreFile } from "./tempStoreFile";
 
 // These tests start the real entry files, each one in its own process.
 const options = { timeout: 30_000 };
@@ -56,5 +58,49 @@ describe("npm run dev", () => {
 
     await eventually(() => expect(api.output()).toContain("Server listening"));
     expect(api.output().match(/default dev webhook secret/g)).toHaveLength(1);
+  });
+
+  it("delivers a booking once after the server is killed and started again on the same file", options, async () => {
+    const port = await freePort();
+    const api = `http://127.0.0.1:${port}`;
+    const secret = "not-the-default";
+    const guest = buildGuestSim({ serverUrl: api, secret, mode: "offline" });
+    onTestFinished(() => guest.close());
+    const env = {
+      PORT: port,
+      STORE: "file",
+      STORE_FILE: await tempStoreFile(),
+      GUEST_WEBHOOK_URL: `${await guest.listen({ port: 0, host: "127.0.0.1" })}/webhook`,
+      WEBHOOK_SECRET: secret,
+      WORKER_INTERVAL_MS: "20",
+      ACK_TIMEOUT_MS: "1000",
+      BACKOFF_BASE_MS: "10",
+      BACKOFF_CAP_MS: "100",
+    };
+    const inbox = async () => (await guest.inject({ method: "GET", url: "/inbox" })).json();
+
+    const first = start("src/server.ts", env);
+    await eventually(() => expect(first.output()).toContain(`listening at ${api}`));
+    const booked = await fetch(`${api}/bookings`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reservationId: "R123", guest: "ana@example.com" }),
+    });
+    expect(booked.status).toBe(202);
+    await first.kill();
+    expect(await inbox()).toEqual([]);
+
+    // All the second process has is the file.
+    start("src/server.ts", env);
+    await guest.inject({ method: "POST", url: "/admin/mode", payload: { mode: "online" } });
+
+    await eventually(async () => expect(await inbox()).toHaveLength(1));
+    const [message] = await inbox();
+    await eventually(async () => {
+      const response = await fetch(`${api}/deliveries/${message.messageId}`);
+      expect(await response.json()).toMatchObject({ reservationId: "R123", status: "delivered" });
+    });
+    expect(await inbox()).toEqual([message]);
+    expect(first.output()).not.toContain("default dev webhook secret");
   });
 });

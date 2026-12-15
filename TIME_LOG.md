@@ -38,3 +38,7 @@
 - 2026-12-14 23:13 -0500 | PHASE_START | Phase 7: guest start script, config checks and small cleanups (one message type, one code shape, no unused fields, blank reservationId refused). The connection is still slow.
 - 2026-12-14 23:18 -0500 | PHASE_END | Phase 7 ready for review: npm run guest starts from its own entry file, config refuses bad numbers and an empty secret, warning on the default secret, one message type, one code shape, Delivery.guest removed, blank or space-padded reservationId gets 400. Item 15 (one wiring function) left out, it did not come out shorter. 81 tests passing. Part of the time is the slow connection.
 - 2026-12-14 23:20 -0500 | APPROVED | Phase 7 approved
+- 2026-12-14 23:20 -0500 | PHASE_START | Phase 8: one crash test on the real entry point, README (caveats, Node version, AI LOG, time). The connection is still slow.
+- 2026-12-14 23:24 -0500 | PHASE_END | Phase 8 ready for review: crash test on the real server (start, hard kill, start again on the same file), stable in 10 full runs in a row. README: caveats, coarse and detailed status, Node 22.12 or newer, AI LOG for session 3, total time. 82 tests passing. Part of the time is the slow connection.
+- 2026-12-14 23:26 -0500 | APPROVED | Phase 8 approved
+- 2026-12-14 23:26 -0500 | SUMMARY | Code review solutions (22:42 to 23:26): 44 min, on a slow connection: 9 min preparing the prompt, 29 min of building in phases 6 to 8, 6 min of review and approval. Total logged work: 3 h 20 min. Not counted: the same 3 h 35 min of pauses as before.
