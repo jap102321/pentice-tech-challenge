@@ -9,6 +9,7 @@ const MAX_CODE_ATTEMPTS = 10;
 const bookingBodySchema = {
   type: "object",
   required: ["reservationId", "guest"],
+  additionalProperties: false, // a field we don't save must be a 400, not lost in silence
   properties: {
     // No white space at either end: " R123" is a typo, not another reservation.
     reservationId: { type: "string", maxLength: 100, pattern: "^\\S([\\s\\S]*\\S)?$" },
@@ -31,8 +32,8 @@ export async function buildApp(deps: AppDeps) {
     logger: deps.logger ?? false,
     // HEAD /:code would get its own rate limit, a second budget for guessing codes.
     exposeHeadRoutes: false,
-    // By default Fastify turns 777 into "777". A field with the wrong type must be a 400.
-    ajv: { customOptions: { coerceTypes: false } },
+    // By default Fastify turns 777 into "777" and drops unknown fields. Both must be a 400.
+    ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   });
 
   // global: false, so only routes that ask for a limit get one.

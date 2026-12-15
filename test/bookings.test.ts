@@ -75,9 +75,11 @@ describe("POST /bookings", () => {
 
     expect(responses.filter((r) => r.statusCode === 202)).toHaveLength(300);
     expect(responses.filter((r) => r.statusCode === 200)).toHaveLength(300);
-    // Every delivery is still pending, so a claim on the reopened store returns them all.
+    // Every delivery is still pending, so claiming batch after batch on the reopened store returns them all.
     const reopened = await createFileStore(file);
-    const deliveries = await reopened.claimDueDeliveries(Date.now(), Date.now());
+    const claim = () => reopened.claimDueDeliveries(Date.now(), Date.now());
+    const deliveries = await claim();
+    for (let batch = await claim(); batch.length > 0; batch = await claim()) deliveries.push(...batch);
     expect(deliveries).toHaveLength(300);
     expect(new Set(deliveries.map((d) => d.reservationId)).size).toBe(300);
     expect(new Set(deliveries.map((d) => d.code)).size).toBe(300);
@@ -151,6 +153,13 @@ describe("POST /bookings", () => {
 
     expect((await post({ reservationId: 777, guest: "ana@example.com" })).statusCode).toBe(400);
     expect((await post({ reservationId: "R123", guest: true })).statusCode).toBe(400);
+    expect(await saved()).toEqual([]);
+  });
+
+  it("returns 400 for a field it does not know, and saves nothing", async () => {
+    const { post, saved } = await setup();
+
+    expect((await post({ ...ana, room: "101" })).statusCode).toBe(400);
     expect(await saved()).toEqual([]);
   });
 

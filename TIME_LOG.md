@@ -47,3 +47,12 @@
 - 2026-12-14 23:30 -0500 | APPROVED | Phase 9 approved, with the `ponytail:` marker changed to `Limit:` in three comments
 - 2026-12-14 23:30 -0500 | SUMMARY | Code review solutions, final (22:42 to 23:30): 48 min, on a slow connection: 9 min preparing the prompt, 32 min of building in phases 6 to 9, 7 min of review and approval. Total logged work: 3 h 24 min. Not counted: the same 3 h 35 min of pauses as before.
 - 2026-12-14 23:32 -0500 | PAUSE | All phases (0 to 9) done and pushed to GitHub. Waiting for the Pentice team's answers to the open questions.
+- 2026-12-14 23:33 -0500 | RESUME | Did not wait for the team's answers: the email says they may not come.
+- 2026-12-14 23:33 -0500 | REVIEW_START | Session 4 (a new Claude Code session): last check of the whole repo against the brief and the email, on a fresh clone, with load tests from scripts outside the repo.
+- 2026-12-14 23:52 -0500 | REVIEW_END | Findings reported to Juan: deliveries collapse with 3000 bookings and the guest offline, unknown booking fields are dropped, README wrong on retry times and silent on the single guest device. No code changed yet.
+- 2026-12-14 23:52 -0500 | REVIEW | Juan reads the findings and chooses the fixes.
+- 2026-12-14 23:58 -0500 | PHASE_START | Phase 10: at most 50 messages per tick, 400 for unknown booking fields, README corrections.
+- 2026-12-15 00:00 -0500 | PHASE_END | Phase 10 ready for review, not committed. The 3000 booking load test was repeated: no send cut off. 85 tests passing.
+- 2026-12-15 00:00 -0500 | SUMMARY | Last check and its fixes (23:33 to 00:00): 27 min: 19 min of checking, 6 min of reading the findings, 2 min of building. Total logged work: 3 h 51 min. Juan's review of phase 10 is not in this total yet.
+- 2026-12-15 00:02 -0500 | APPROVED | Phase 10 approved
+- 2026-12-15 00:02 -0500 | SUMMARY | Last check and its fixes, final (23:33 to 00:02): 29 min: 19 min of checking, 6 min of reading the findings, 2 min of building, 2 min of review and approval. Total logged work: 3 h 53 min.

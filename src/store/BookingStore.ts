@@ -54,7 +54,7 @@ export interface BookingStore {
   getByCode(code: string): Promise<BookingRecord | undefined>;
   getDelivery(messageId: string): Promise<Delivery | undefined>;
 
-  // Marks every due delivery as in_flight with this lease, and returns them.
+  // Marks the due deliveries as in_flight with this lease, and returns them. Takes the oldest 50, the rest wait for the next call.
   claimDueDeliveries(now: number, leaseUntil: number): Promise<Delivery[]>;
   // Sent, but with no ack before the lease ended.
   listExpiredLeases(now: number): Promise<Delivery[]>;

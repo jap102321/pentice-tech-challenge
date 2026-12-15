@@ -35,7 +35,7 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
     }
   }
 
-  // Limit: no cap on parallel sends. Claim in batches if the volume grows.
+  // Limit: one batch of up to 50 per tick, so about 100 sends per second with the default interval.
   async function sendDue() {
     const claimedAt = now(); // the lease starts here, so read the clock right before the claim
     // Claimed before it is sent, so no other tick can pick it. Not awaited, so a slow guest does not hold the rest.

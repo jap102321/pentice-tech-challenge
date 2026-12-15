@@ -45,6 +45,21 @@ describe.each(stores)("delivery state in the %s store", (_name, createStore) => 
     expect(again).toEqual([]);
   });
 
+  it("claims at most 50 at a time, the ones that waited longest first", async () => {
+    const store = await createStore();
+    // Saved newest first: R0 is due last.
+    for (let i = 0; i < 60; i++) {
+      const ids = { code: String(i).padStart(5, "0"), reservationId: `R${i}` };
+      await store.createBooking({ ...booking, ...ids }, { ...delivery, ...ids, messageId: `m${i}`, nextAttemptAt: 1000 - i });
+    }
+
+    const first = await store.claimDueDeliveries(1000, 6000);
+    const second = await store.claimDueDeliveries(1000, 6000);
+
+    expect(first.map((d) => d.messageId)).toEqual(Array.from({ length: 50 }, (_, i) => `m${59 - i}`));
+    expect(second.map((d) => d.messageId)).toEqual(Array.from({ length: 10 }, (_, i) => `m${9 - i}`));
+  });
+
   it("shows an unacked delivery as expired after its lease, and makes it due again after a retry", async () => {
     const { store, current } = await setup();
     await store.claimDueDeliveries(1000, 6000);

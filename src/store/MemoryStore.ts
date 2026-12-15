@@ -9,6 +9,9 @@ export interface MemoryStoreOptions {
 
 type Undo = () => void;
 
+// Each send ends in a save of its own. With no cap, a big backlog waits longer for the disk than its lease lasts.
+const MAX_CLAIM = 50;
+
 export function createMemoryStore({ records = [], persist }: MemoryStoreOptions = {}): BookingStore {
   const byCode = new Map<string, BookingRecord>();
   const byReservationId = new Map<string, BookingRecord>();
@@ -69,7 +72,10 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
 
     claimDueDeliveries: (now, leaseUntil) =>
       write((undos) => {
-        const due = select((d) => d.status === "pending" && d.nextAttemptAt <= now);
+        // Oldest first, so guests that never answer can't hold back the rest.
+        const due = select((d) => d.status === "pending" && d.nextAttemptAt <= now)
+          .sort((a, b) => a.nextAttemptAt - b.nextAttemptAt)
+          .slice(0, MAX_CLAIM);
         for (const d of due) update(undos, d, { status: "in_flight", leaseUntil, attempts: d.attempts + 1 });
         return structuredClone(due);
       }),
