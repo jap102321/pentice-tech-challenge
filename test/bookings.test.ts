@@ -109,6 +109,14 @@ describe("POST /bookings", () => {
 
     expect((await post({ reservationId: "R123" })).statusCode).toBe(400);
   });
+
+  it("returns 400 for a field with the wrong type, and saves nothing", async () => {
+    const { post, saved } = await setup();
+
+    expect((await post({ reservationId: 777, guest: "ana@example.com" })).statusCode).toBe(400);
+    expect((await post({ reservationId: "R123", guest: true })).statusCode).toBe(400);
+    expect(await saved()).toEqual([]);
+  });
 });
 
 describe("GET /:code", () => {

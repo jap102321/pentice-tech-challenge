@@ -17,3 +17,7 @@
 - 2026-12-14 19:28 -0500 | PHASE_START | Phase 4: extras (HMAC signature on the webhook, GET /deliveries/:messageId, npm run demo)
 - 2026-12-14 19:31 -0500 | PHASE_END | Phase 4 ready for review: HMAC signature on the webhook, GET /deliveries/:messageId, npm run demo, 42 tests passing
 - 2026-12-14 19:38 -0500 | APPROVED | Phase 4 approved
+- 2026-12-14 19:43 -0500 | PHASE_START | Phase 5: polish (tests for no_ack and slow, strict body types, README endpoint list and data note, AI LOG draft)
+- 2026-12-14 19:47 -0500 | PHASE_END | Phase 5 ready for review: tests for no_ack and slow, strict body types, README routes and data note, AI LOG draft, 45 tests passing
+- 2026-12-14 19:50 -0500 | APPROVED | Phase 5 approved
+- 2026-12-14 19:50 -0500 | PAUSE | Break (shower)

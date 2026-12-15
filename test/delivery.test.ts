@@ -15,7 +15,15 @@ const code = "ab12z"; // every test here makes one booking, with this code
 const theMessage = { messageId: expect.any(String), confirmationCode: code, reservationId: "R123" };
 
 // Short timeouts, so a delivery with several retries fits in a fraction of a second.
-const config = { ...loadConfig({}), workerIntervalMs: 10, ackTimeoutMs: 200, backoffBaseMs: 10, backoffCapMs: 40 };
+// The rate limit is lifted because these tests poll GET /:code many times a second.
+const config = {
+  ...loadConfig({}),
+  workerIntervalMs: 10,
+  ackTimeoutMs: 200,
+  backoffBaseMs: 10,
+  backoffCapMs: 40,
+  rateLimitMax: 100_000,
+};
 
 // Fake clock: Date.now() and the worker's timer only move when a test moves
 // them. The HTTP calls between the servers are real, so they are not faked.
@@ -35,11 +43,12 @@ afterEach(async () => {
 
 // The real thing on localhost: booking server, worker and guest device, each
 // talking over HTTP on a free port.
-async function start(options: { mode?: Mode; store?: BookingStore } = {}) {
+async function start(options: { mode?: Mode; slowMs?: number; store?: BookingStore } = {}) {
   const store = options.store ?? createMemoryStore();
   const app = await buildApp({ config, store, generateCode: () => code });
   const appUrl = await app.listen({ port: 0, host: "127.0.0.1" });
-  const guest = buildGuestSim({ serverUrl: appUrl, secret: config.webhookSecret, mode: options.mode });
+  const { mode, slowMs } = options;
+  const guest = buildGuestSim({ serverUrl: appUrl, secret: config.webhookSecret, mode, slowMs });
   const guestUrl = await guest.listen({ port: 0, host: "127.0.0.1" });
   const worker = startDeliveryWorker({
     config,
@@ -49,17 +58,23 @@ async function start(options: { mode?: Mode; store?: BookingStore } = {}) {
 
   const stop = async () => {
     await worker.stop();
+    // A slow guest can still be waiting on the fake clock. Let that wait end,
+    // or the guest server never finishes closing.
+    await vi.runOnlyPendingTimersAsync();
     await guest.close();
     await app.close();
   };
   running.push(stop);
 
+  const inbox = async () => (await guest.inject({ method: "GET", url: "/inbox" })).json();
   return {
     stop,
+    inbox,
     book: () => app.inject({ method: "POST", url: "/bookings", payload: ana }),
     delivery: async () => (await app.inject({ method: "GET", url: `/${code}` })).json().delivery,
-    inbox: async () => (await guest.inject({ method: "GET", url: "/inbox" })).json(),
-    setMode: (mode: Mode) => guest.inject({ method: "POST", url: "/admin/mode", payload: { mode } }),
+    // The full status, found with the messageId the guest received.
+    status: async () => (await app.inject({ method: "GET", url: `/deliveries/${(await inbox())[0].messageId}` })).json(),
+    setMode: (next: Mode) => guest.inject({ method: "POST", url: "/admin/mode", payload: { mode: next } }),
   };
 }
 
@@ -101,6 +116,35 @@ describe("delivery to the guest", () => {
     await eventually(async () => expect((await delivery()).status).toBe("delivered"));
 
     // The first send reached the guest but its ack was lost, so the server had to send again.
+    expect((await delivery()).attempts).toBeGreaterThanOrEqual(2);
+    expect(await inbox()).toEqual([theMessage]);
+  });
+
+  it("keeps sending while the guest never acks, and the guest still sees the message once", async () => {
+    const { book, delivery, inbox, setMode } = await start({ mode: "no_ack" });
+    await book();
+
+    await eventually(async () => expect((await delivery()).attempts).toBeGreaterThanOrEqual(3));
+    expect((await delivery()).status).not.toBe("delivered");
+    expect(await inbox()).toEqual([theMessage]);
+
+    // The device starts to ack: the next repeat is acked, and still not shown again.
+    await setMode("online");
+
+    await eventually(async () => expect((await delivery()).status).toBe("delivered"));
+    expect(await inbox()).toEqual([theMessage]);
+  });
+
+  it("counts the late ack of a slow guest, after the request to it timed out", async () => {
+    // The device answers after 400 ms. The server gives up on a request after 200 ms.
+    const { book, delivery, inbox, status } = await start({ mode: "slow", slowMs: config.ackTimeoutMs * 2 });
+    await book();
+
+    await eventually(async () => expect((await delivery()).status).toBe("delivered"));
+
+    // The server gave up on the first attempt and sent again. But the message
+    // had arrived, and its ack counted when it finally came.
+    expect(await status()).toMatchObject({ lastError: expect.any(String) });
     expect((await delivery()).attempts).toBeGreaterThanOrEqual(2);
     expect(await inbox()).toEqual([theMessage]);
   });

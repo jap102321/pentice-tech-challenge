@@ -32,6 +32,9 @@ export async function buildApp(deps: AppDeps) {
     // Fastify adds a HEAD route to every GET route, and the rate limiter counts
     // it apart. HEAD /:code would be a second budget for guessing codes.
     exposeHeadRoutes: false,
+    // By default Fastify turns a number or a boolean in the body into a string.
+    // A field with the wrong type should be a 400, not a quiet conversion.
+    ajv: { customOptions: { coerceTypes: false } },
   });
 
   // global: false, so only routes that ask for a limit get one.

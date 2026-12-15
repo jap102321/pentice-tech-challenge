@@ -23,6 +23,20 @@ curl localhost:3000/<code>                   # booking details for that code
 curl localhost:3000/deliveries/<messageId>   # where the delivery stands (the messageId is in the inbox)
 ```
 
+Bookings are saved in `data/bookings.json` and survive a restart. Until you delete the `data` folder, the same POST returns 200 instead of 202, because the booking already exists.
+
+The routes:
+
+| Server | Route | What it does |
+| --- | --- | --- |
+| Booking API | `POST /bookings` | Takes a booking. 202 when it is new, 200 when it is repeated, 409 when the reservation exists with another guest |
+| Booking API | `GET /:code` | Booking details and delivery status for a code. Rate limited |
+| Booking API | `POST /deliveries/:messageId/ack` | The guest device says it has the message |
+| Booking API | `GET /deliveries/:messageId` | Where a delivery stands: status, attempts, last error |
+| Guest device | `POST /webhook` | Receives a signed confirmation |
+| Guest device | `GET /inbox` | What the guest saw |
+| Guest device | `POST /admin/mode` | Changes how the device behaves |
+
 The fake guest device can misbehave. Set the mode when it starts (`GUEST_MODE=offline npm run guest`) or while it runs:
 
 ```
@@ -95,5 +109,22 @@ I asked the team about duplicate POSTs, delivery semantics, GET /:code exposure 
 - **Rate limiting behind a proxy.** The limit uses the caller's socket IP and is kept in memory. Behind a load balancer it needs `trustProxy` and a shared counter.
 
 ## AI LOG
+
+I used Claude Code (model Claude Fable 5.2) inside VS Code, in one session.
+
+- **What I gave it.** One prompt with the brief, the stack, the 11 design decisions listed in ASSUMPTIONS, the file layout, the phases and the rules.
+- **What it wrote.** All the code and the tests, and the text of this README except TIME SPENT. It also drafted this section from the session history.
+- **How we worked.** One phase at a time. After each phase it stopped with a summary of what changed, its decisions and the test results, and it committed only after I approved. Phase 3 ran while I was away, and I approved it after I came back.
+- **Where it chose differently from my prompt, and I accepted.**
+  - It added `@types/node`, which was not in my dependency list.
+  - When a lease ends it puts the message back to pending with a backoff delay, instead of sending again at once. Otherwise a guest that never acks would be hit every 5 seconds.
+  - The file store is the memory store plus a save step, not a second copy of the logic.
+  - The delivery tests use real HTTP on localhost. Only the clock is fake.
+- **Bugs it found in its own code.**
+  - `HEAD /:code` had its own rate-limit counter, which doubled the guessing budget. It found this after Phase 1 was approved, when I asked it to look for a correction.
+  - With no guest listening, the last error of a delivery had no reason in it.
+  - The POST body accepted numbers and booleans as if they were strings.
+  - Two guest modes (`no_ack` and `slow`) had never been run. Writing tests for them showed a mistake in its own test helper, which polled the rate limited route. The service was correct.
+- **How it checked its work.** Type check and tests after every phase. It broke the guest dedup, the lease expiry and the file writes on purpose to see the tests fail. It killed the server process and started a new one on the same file.
 
 ## TIME SPENT
