@@ -1,7 +1,10 @@
+import { writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { backoffMs } from "../src/delivery/backoff";
-import type { Booking, Delivery } from "../src/store/BookingStore";
+import type { Booking, BookingRecord, Delivery } from "../src/store/BookingStore";
+import { createFileStore } from "../src/store/FileStore";
 import { createMemoryStore } from "../src/store/MemoryStore";
+import { tempStoreFile } from "./tempStoreFile";
 
 const booking: Booking = { code: "ab12z", reservationId: "R123", guest: "ana@example.com", createdAt: 1000 };
 const delivery: Delivery = {
@@ -18,14 +21,20 @@ const delivery: Delivery = {
   deliveredAt: null,
 };
 
-async function setup() {
-  const store = createMemoryStore();
-  await store.createBooking(booking, delivery);
-  const current = async () => (await store.getByCode("ab12z"))!.delivery;
-  return { store, current };
-}
+const stores = [
+  ["memory", async () => createMemoryStore()],
+  ["file", async () => createFileStore(await tempStoreFile())],
+] as const;
 
-describe("delivery state in the store", () => {
+// Both stores must behave the same.
+describe.each(stores)("delivery state in the %s store", (_name, createStore) => {
+  async function setup() {
+    const store = await createStore();
+    await store.createBooking(booking, delivery);
+    const current = async () => (await store.getByCode("ab12z"))!.delivery;
+    return { store, current };
+  }
+
   it("claims a due delivery only once, with a lease", async () => {
     const { store } = await setup();
 
@@ -89,6 +98,63 @@ describe("delivery state in the store", () => {
     (await current()).status = "delivered";
 
     expect((await current()).status).toBe("pending");
+  });
+});
+
+describe("file store", () => {
+  it("gives a new store on the same file the same bookings and deliveries", async () => {
+    const file = await tempStoreFile();
+    const first = await createFileStore(file);
+    await first.createBooking(booking, delivery);
+    await first.claimDueDeliveries(1000, 6000);
+
+    const second = await createFileStore(file);
+
+    const inFlight = { ...delivery, status: "in_flight", attempts: 1, leaseUntil: 6000 };
+    expect(await second.getByCode("ab12z")).toEqual({ booking, delivery: inFlight });
+    // The lease was saved too: the message may still be on its way, so it is not sent again yet.
+    expect(await second.claimDueDeliveries(1000, 6000)).toEqual([]);
+    expect(await second.listExpiredLeases(6000)).toEqual([inFlight]);
+    expect(await second.createBooking(booking, delivery)).toMatchObject({ ok: false, conflict: "reservationId" });
+  });
+
+  it("refuses to start on a file that is not valid JSON", async () => {
+    const file = await tempStoreFile();
+    await writeFile(file, "{ not json");
+
+    await expect(createFileStore(file)).rejects.toThrow("not valid JSON");
+  });
+});
+
+describe("saving changes", () => {
+  it("does not save when nothing changed", async () => {
+    const saved: BookingRecord[][] = [];
+    const store = createMemoryStore({ persist: async (records) => void saved.push(records) });
+
+    await store.claimDueDeliveries(1000, 6000); // nothing is due
+    await store.ackDelivery("unknown", 1000);
+    expect(saved).toHaveLength(0);
+
+    await store.createBooking(booking, delivery);
+    expect(saved).toHaveLength(1);
+  });
+
+  it("fails the write when the save fails, and saves again on the next write", async () => {
+    let diskIsFull = true;
+    const saved: number[] = [];
+    const store = createMemoryStore({
+      persist: async (records) => {
+        if (diskIsFull) throw new Error("disk full");
+        saved.push(records.length);
+      },
+    });
+
+    await expect(store.createBooking(booking, delivery)).rejects.toThrow("disk full");
+    diskIsFull = false;
+
+    // The client retries the same request. It is answered only after the booking is saved.
+    expect(await store.createBooking(booking, delivery)).toMatchObject({ ok: false, conflict: "reservationId" });
+    expect(saved).toEqual([1]);
   });
 });
 

@@ -1,81 +1,135 @@
-import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { createWebhookChannel } from "../src/delivery/webhookChannel";
 import { startDeliveryWorker } from "../src/delivery/worker";
 import { buildGuestSim, type Mode } from "../src/guest-sim/server";
+import type { BookingStore } from "../src/store/BookingStore";
+import { createFileStore } from "../src/store/FileStore";
 import { createMemoryStore } from "../src/store/MemoryStore";
+import { tempStoreFile } from "./tempStoreFile";
 
 const ana = { reservationId: "R123", guest: "ana@example.com" };
+const code = "ab12z"; // every test here makes one booking, with this code
+const theMessage = { messageId: expect.any(String), confirmationCode: code, reservationId: "R123" };
 
-// Short timeouts, so a full delivery takes a few milliseconds of real time.
+// Short timeouts, so a delivery with several retries fits in a fraction of a second.
 const config = { ...loadConfig({}), workerIntervalMs: 10, ackTimeoutMs: 200, backoffBaseMs: 10, backoffCapMs: 40 };
 
-const cleanups: Array<() => Promise<unknown>> = [];
+// Fake clock: Date.now() and the worker's timer only move when a test moves
+// them. The HTTP calls between the servers are real, so they are not faked.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+});
+
+// Checks again and again until it passes. With a fake clock, vi.waitFor also
+// moves the clock forward by `interval` before each check, so the worker keeps ticking.
+const eventually = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 5000, interval: 20 });
+
+const running: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+  for (const stop of running.splice(0)) await stop();
+  vi.useRealTimers();
 });
 
 // The real thing on localhost: booking server, worker and guest device, each
 // talking over HTTP on a free port.
-async function start(mode?: Mode) {
-  const store = createMemoryStore();
-  const app = await buildApp({ config, store });
+async function start(options: { mode?: Mode; store?: BookingStore } = {}) {
+  const store = options.store ?? createMemoryStore();
+  const app = await buildApp({ config, store, generateCode: () => code });
   const appUrl = await app.listen({ port: 0, host: "127.0.0.1" });
-  const guest = buildGuestSim({ serverUrl: appUrl, mode });
+  const guest = buildGuestSim({ serverUrl: appUrl, mode: options.mode });
   const guestUrl = await guest.listen({ port: 0, host: "127.0.0.1" });
   const worker = startDeliveryWorker({
     config,
     store,
     send: createWebhookChannel(`${guestUrl}/webhook`, config.ackTimeoutMs),
   });
-  cleanups.push(() => worker.stop(), () => guest.close(), () => app.close());
+
+  const stop = async () => {
+    await worker.stop();
+    await guest.close();
+    await app.close();
+  };
+  running.push(stop);
 
   return {
-    book: (payload: object) => app.inject({ method: "POST", url: "/bookings", payload }),
-    lookup: async (code: string) => (await app.inject({ method: "GET", url: `/${code}` })).json(),
+    stop,
+    book: () => app.inject({ method: "POST", url: "/bookings", payload: ana }),
+    delivery: async () => (await app.inject({ method: "GET", url: `/${code}` })).json().delivery,
     inbox: async () => (await guest.inject({ method: "GET", url: "/inbox" })).json(),
+    setMode: (mode: Mode) => guest.inject({ method: "POST", url: "/admin/mode", payload: { mode } }),
   };
 }
 
 describe("delivery to the guest", () => {
   it("delivers the confirmation once and ends as delivered", async () => {
-    const { book, lookup, inbox } = await start();
+    const { book, delivery, inbox } = await start();
 
-    expect((await book(ana)).statusCode).toBe(202);
+    expect((await book()).statusCode).toBe(202);
 
     // The code reaches the guest out-of-band, through the device.
-    const [message] = await vi.waitFor(async () => {
-      const messages = await inbox();
-      expect(messages).toHaveLength(1);
-      return messages;
-    });
-    expect(message).toEqual({
-      messageId: expect.any(String),
-      confirmationCode: expect.stringMatching(/^[a-z0-9]{5}$/),
-      reservationId: "R123",
-    });
-    await vi.waitFor(async () => expect((await lookup(message.confirmationCode)).delivery.status).toBe("delivered"));
+    await eventually(async () => expect(await inbox()).toEqual([theMessage]));
+    await eventually(async () => expect((await delivery()).status).toBe("delivered"));
 
-    // Leave time for many more ticks and a full lease: nothing is sent again.
-    await sleep(config.ackTimeoutMs * 2);
-    expect(await inbox()).toHaveLength(1);
-    expect((await lookup(message.confirmationCode)).delivery).toEqual({
-      status: "delivered",
-      attempts: 1,
-      deliveredAt: expect.any(String),
-    });
-    expect((await book(ana)).json()).toEqual({ reservationId: "R123", status: "delivered" });
+    // Two full leases later, nothing was sent again.
+    await vi.advanceTimersByTimeAsync(config.ackTimeoutMs * 2);
+    expect(await inbox()).toEqual([theMessage]);
+    expect(await delivery()).toEqual({ status: "delivered", attempts: 1, deliveredAt: expect.any(String) });
+    expect((await book()).json()).toEqual({ reservationId: "R123", status: "delivered" });
+  });
+
+  it("keeps retrying while the guest is offline, and delivers when it comes back", async () => {
+    const { book, delivery, inbox, setMode } = await start({ mode: "offline" });
+    await book();
+
+    await eventually(async () => expect((await delivery()).attempts).toBeGreaterThanOrEqual(3));
+    expect((await delivery()).status).not.toBe("delivered");
+    expect(await inbox()).toEqual([]);
+
+    await setMode("online");
+
+    await eventually(async () => expect((await delivery()).status).toBe("delivered"));
+    expect(await inbox()).toEqual([theMessage]);
+  });
+
+  it("sends again when the ack is lost, and the guest still sees the message once", async () => {
+    const { book, delivery, inbox } = await start({ mode: "lose_first_ack" });
+    await book();
+
+    await eventually(async () => expect((await delivery()).status).toBe("delivered"));
+
+    // The first send reached the guest but its ack was lost, so the server had to send again.
+    expect((await delivery()).attempts).toBeGreaterThanOrEqual(2);
+    expect(await inbox()).toEqual([theMessage]);
+  });
+
+  it("resumes a pending delivery when a new instance starts on the same file", async () => {
+    const file = await tempStoreFile();
+
+    // First instance: the guest is offline, so the confirmation can't get through.
+    const first = await start({ mode: "offline", store: await createFileStore(file) });
+    await first.book();
+    await eventually(async () => expect((await first.delivery()).attempts).toBeGreaterThanOrEqual(1));
+    // Nothing is flushed on shutdown: every change is already in the file when
+    // its request is answered. So for the data, stopping here is like a crash.
+    await first.stop();
+
+    // Second instance: all it has is the file.
+    const second = await start({ mode: "online", store: await createFileStore(file) });
+
+    await eventually(async () => expect((await second.delivery()).status).toBe("delivered"));
+    expect(await second.inbox()).toEqual([theMessage]);
+    expect((await second.book()).json()).toEqual({ reservationId: "R123", status: "delivered" });
   });
 });
 
 describe("POST /deliveries/:messageId/ack", () => {
   async function setup() {
     const store = createMemoryStore();
-    const app = await buildApp({ config, store, generateCode: () => "ab12z" });
+    const app = await buildApp({ config, store, generateCode: () => code });
     await app.inject({ method: "POST", url: "/bookings", payload: ana });
-    const messageId = (await store.getByCode("ab12z"))!.delivery.messageId;
+    const messageId = (await store.getByCode(code))!.delivery.messageId;
     const ack = (id: string) => app.inject({ method: "POST", url: `/deliveries/${id}/ack` });
     return { store, messageId, ack };
   }
@@ -84,13 +138,13 @@ describe("POST /deliveries/:messageId/ack", () => {
     const { store, messageId, ack } = await setup();
 
     const first = await ack(messageId);
-    const deliveredAt = (await store.getByCode("ab12z"))!.delivery.deliveredAt;
+    const deliveredAt = (await store.getByCode(code))!.delivery.deliveredAt;
     const second = await ack(messageId);
 
     expect(first.statusCode).toBe(200);
     expect(first.json()).toEqual({ messageId, status: "delivered" });
     expect(second.statusCode).toBe(200);
-    expect((await store.getByCode("ab12z"))!.delivery).toMatchObject({ status: "delivered", deliveredAt });
+    expect((await store.getByCode(code))!.delivery).toMatchObject({ status: "delivered", deliveredAt });
   });
 
   it("returns 404 for a messageId that does not exist", async () => {

@@ -1,5 +1,7 @@
 export interface Config {
   port: number;
+  store: "file" | "memory";
+  storeFile: string;
   rateLimitMax: number; // GET /:code requests per minute, per IP
   maskGuestContact: boolean;
   guestWebhookUrl: string;
@@ -12,8 +14,13 @@ export interface Config {
 
 // Config comes only from environment variables. Tests pass their own object.
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const store = env.STORE ?? "file";
+  if (store !== "file" && store !== "memory") throw new Error(`STORE must be "file" or "memory", got "${store}"`);
+
   return {
     port: int(env, "PORT", 3000),
+    store,
+    storeFile: env.STORE_FILE ?? "data/bookings.json",
     rateLimitMax: int(env, "RATE_LIMIT_MAX", 30),
     maskGuestContact: env.MASK_GUEST_CONTACT === "true",
     guestWebhookUrl: env.GUEST_WEBHOOK_URL ?? "http://localhost:4000/webhook",

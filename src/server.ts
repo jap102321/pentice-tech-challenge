@@ -2,10 +2,12 @@ import { buildApp } from "./app";
 import { loadConfig } from "./config";
 import { createWebhookChannel } from "./delivery/webhookChannel";
 import { startDeliveryWorker } from "./delivery/worker";
+import { createFileStore } from "./store/FileStore";
 import { createMemoryStore } from "./store/MemoryStore";
 
 const config = loadConfig();
-const store = createMemoryStore();
+// The file store is the default, so a restart does not lose pending deliveries.
+const store = config.store === "file" ? await createFileStore(config.storeFile) : createMemoryStore();
 const app = await buildApp({ config, store, logger: true });
 
 const worker = startDeliveryWorker({

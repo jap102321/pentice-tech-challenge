@@ -9,3 +9,8 @@
 - 2026-12-14 18:28 -0500 | PHASE_START | Phase 2: outbox, worker, backoff, ack endpoint, guest simulator
 - 2026-12-14 18:33 -0500 | PHASE_END | Phase 2 ready for review: outbox, delivery worker, backoff, ack endpoint, guest simulator, plus a Phase 1 fix (HEAD route got around the rate limit), 25 tests passing
 - 2026-12-14 19:11 -0500 | APPROVED | Phase 2 approved
+- 2026-12-14 19:11 -0500 | PHASE_START | Phase 3: FileStore and failure tests (offline then online, lost ack, restart)
+- 2026-12-14 19:19 -0500 | AGENT_START | Phase 3 run by an AI agent, unattended (Juan away)
+- 2026-12-14 19:22 -0500 | PHASE_END | Phase 3 ready for review: FileStore, failure tests on a fake clock (offline then online, lost ack, restart), 38 tests passing
+- 2026-12-14 19:22 -0500 | AGENT_END | Phase 3 done, waiting for Juan's review
+- 2026-12-14 19:25 -0500 | APPROVED | Phase 3 approved
