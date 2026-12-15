@@ -15,7 +15,9 @@ export interface WorkerDeps {
 // Sends the pending deliveries and keeps retrying them until they are acked.
 // It only talks to the store, so it also picks up what an earlier process left behind.
 export function startDeliveryWorker({ config, store, send, now = Date.now, log }: WorkerDeps) {
-  const sending = new Set<Promise<void>>();
+  // The attempts of this process that are still running, by messageId. One ends
+  // when its request is over and, if it failed, the failure is saved.
+  const sending = new Map<string, Promise<void>>();
   let timer: NodeJS.Timeout | undefined;
   let ticking = Promise.resolve();
   let stopped = false;
@@ -23,10 +25,11 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
   const retryAt = (attempts: number) => now() + backoffMs(attempts, config.backoffBaseMs, config.backoffCapMs);
 
   async function tick() {
-    const time = now();
-
     // Sent, but no ack came before the lease ended: that attempt failed.
-    for (const expired of await store.listExpiredLeases(time)) {
+    for (const expired of await store.listExpiredLeases(now())) {
+      // Its request is still open. It is being cut off and reports its own
+      // failure. Putting it back here could send it again before that.
+      if (sending.has(expired.messageId)) continue;
       log?.info({ messageId: expired.messageId, attempt: expired.attempts }, "no ack, will retry");
       await store.retryLater(expired.messageId, expired.attempts, retryAt(expired.attempts), "no ack before the lease ended");
     }
@@ -35,19 +38,23 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
     // tick can't pick the same message while it is still on its way. That is
     // why the sends are not awaited here: one slow guest does not hold the rest.
     // ponytail: no limit on parallel sends. Claim in batches if the volume grows.
-    for (const delivery of await store.claimDueDeliveries(time, time + config.ackTimeoutMs)) {
+    const claimedAt = now(); // read again: the saves above take time, and the lease starts here
+    for (const delivery of await store.claimDueDeliveries(claimedAt, claimedAt + config.ackTimeoutMs)) {
+      const { messageId } = delivery;
       const attempt = deliver(delivery)
-        .catch((error) => log?.error({ err: error, messageId: delivery.messageId }, "delivery attempt crashed"))
-        .finally(() => sending.delete(attempt));
-      sending.add(attempt);
+        .catch((error) => log?.error({ err: error, messageId }, "delivery attempt crashed"))
+        .finally(() => sending.delete(messageId));
+      sending.set(messageId, attempt);
     }
   }
 
   async function deliver(delivery: Delivery) {
-    const { messageId, attempts } = delivery;
+    const { messageId, attempts, leaseUntil } = delivery;
     log?.info({ messageId, attempt: attempts }, "sending confirmation");
     try {
-      await send({ messageId, confirmationCode: delivery.code, reservationId: delivery.reservationId });
+      // The lease is the only deadline: the request gets what is left of it.
+      const timeLeft = Math.max(0, leaseUntil! - now());
+      await send({ messageId, confirmationCode: delivery.code, reservationId: delivery.reservationId }, timeLeft);
       // A 2xx only means the device got the request. The delivery stays
       // in_flight until the ack arrives or the lease ends.
     } catch (error) {
@@ -75,7 +82,7 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
       stopped = true;
       clearTimeout(timer);
       await ticking;
-      await Promise.all(sending);
+      await Promise.all(sending.values());
     },
   };
 }

@@ -21,11 +21,34 @@ async function load(path: string): Promise<BookingRecord[]> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; // first run
     throw error;
   }
+  let records: unknown;
   try {
-    return JSON.parse(text);
+    records = JSON.parse(text);
   } catch (cause) {
     // Stop here. Starting with an empty store would hide the lost bookings.
     throw new Error(`The store file ${path} is not valid JSON`, { cause });
+  }
+  const problem = findProblem(records);
+  if (problem) throw new Error(`The store file ${path} is not valid: ${problem}`);
+  return records as BookingRecord[];
+}
+
+// Checks the three fields the store finds its records by. With one missing or
+// repeated, a booking would be lost without a sign.
+function findProblem(records: unknown): string | undefined {
+  if (!Array.isArray(records)) return "it must hold an array of records";
+  const seen = new Set<string>();
+  for (const [index, record] of records.entries()) {
+    const keys = {
+      "booking.code": record?.booking?.code,
+      "booking.reservationId": record?.booking?.reservationId,
+      "delivery.messageId": record?.delivery?.messageId,
+    };
+    for (const [name, value] of Object.entries(keys)) {
+      if (typeof value !== "string") return `record ${index} has no ${name}`;
+      if (seen.has(`${name} ${value}`)) return `record ${index} has the same ${name} as an earlier one`;
+      seen.add(`${name} ${value}`);
+    }
   }
 }
 

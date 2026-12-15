@@ -1,4 +1,5 @@
 - 2026-12-14 16:30 -> 17:05 -0500 | PLANNING | Read the brief and found the hard parts: exactly-once delivery is not possible over a network, so at-least-once + dedup on the device; atomic code reservation with async reads/writes; outbox so a crash can't lose a confirmation; idempotent POST; brute-force risk on GET /:code. Wrote questions to the team with default answers.
+- 2026-12-14 17:05 -> 18:09 -0500 | PAUSE | Driving. The first part of the planning was done at a Starbucks.
 - 2026-12-14 18:09 -> 18:12 -0500 | PLANNING | Final defaults for the open questions, set up the time log.
 - 2026-12-14 18:13 -0500 | PHASE_START | Phase 0: project setup, npm scripts, README
 - 2026-12-14 18:14 -0500 | PHASE_END | Phase 0 ready for review: package.json + scripts, tsconfig, app/server/config skeleton, README
@@ -21,3 +22,16 @@
 - 2026-12-14 19:47 -0500 | PHASE_END | Phase 5 ready for review: tests for no_ack and slow, strict body types, README routes and data note, AI LOG draft, 45 tests passing
 - 2026-12-14 19:50 -0500 | APPROVED | Phase 5 approved
 - 2026-12-14 19:50 -0500 | PAUSE | Break (shower)
+- 2026-12-14 20:15 -0500 | RESUME | Back from the break
+- 2026-12-14 20:15 -0500 | REVIEW_START | Session 2 (a new Claude Code session): read-only review of the finished code, trying to break six guarantees. Read the README, src and test. npm test (45 passing), npm run demo and the type check all ran clean.
+- 2026-12-14 20:20 -0500 | PAUSE | Wifi died suddenly
+- 2026-12-14 20:30 -0500 | RESUME | Activating hotspot
+- 2026-12-14 20:30 -0500 | REVIEW | Review goes on over the hotspot. The connection is slow, so from here the times include waiting on the network. Read the code of the rate-limit plugin, and wrote scratch scripts outside the repo to try to break each guarantee. First break reproduced: with a guest that never answers, the same message was in flight twice at the same time.
+- 2026-12-14 20:43 -0500 | PAUSE | Night break - Paused Claude Development as well.
+- 2026-12-14 22:39 -0500 | RESUME | Back from the night break. The connection is still slow.
+- 2026-12-14 22:42 -0500 | REVIEW_END | Review done, findings reported to Juan. Guarantees 1, 2, 4, 5 and 6 held. Guarantee 3 broke on one point: with a guest that never answers and steady load, the same message was in flight twice at the same time (24 of 8221 sends, default config, real file store). Also found: `npm run guest` needs Node 22.18 or newer, and the README says Node 22. README AI LOG updated for the two sessions and the unattended agent. No code or test changed, nothing committed, findings not fixed yet.
+- 2026-12-14 22:42 -0500 | SUMMARY | Planning 38 min. Development (phases 0 to 5) 1 h 37 min: 26 min of building (3 of them by the unattended agent), 63 min of my review and approval, 8 min between phases. Plan to end of development: 2 h 15 min. Review in session 2: 21 min, on a slow connection. Total logged work: 2 h 36 min. Not counted: 3 h 35 min of pauses (the drive from 17:05 to 18:09, and the breaks from 19:50 to 20:15, 20:20 to 20:30 and 20:43 to 22:39).
+- 2026-12-14 22:42 -0500 | REVIEW | Juan reviews the caveats found in session 2 (the findings, the DDIA / Clean Code / DRY list and the test gaps) and prepares the prompt for the fixes. This is work time, not a pause. Still waiting for the team's answers to the open questions. The connection is still slow.
+- 2026-12-14 22:51 -0500 | PHASE_START | Phase 6 (session 3, a new Claude Code session): delivery and store correctness (no two open requests for one message, undo on a failed save, store file checked on load, tests for parallel writes and code collisions). The connection is still slow.
+- 2026-12-14 23:11 -0500 | PHASE_END | Phase 6 ready for review: one open request per message (the lease is the only deadline), a failed save undoes the change in memory, store file checked on load, tests for parallel writes and code collisions, plus a fix for an existing test that sometimes hung. 60 tests passing. Part of the time is the slow connection.
+- 2026-12-14 23:13 -0500 | APPROVED | Phase 6 approved

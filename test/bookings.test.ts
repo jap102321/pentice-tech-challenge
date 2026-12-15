@@ -2,17 +2,20 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "../src/app";
 import { type Config, loadConfig } from "../src/config";
 import { generateCode } from "../src/domain/code";
+import type { BookingStore } from "../src/store/BookingStore";
+import { createFileStore } from "../src/store/FileStore";
 import { createMemoryStore } from "../src/store/MemoryStore";
+import { tempStoreFile } from "./tempStoreFile";
 
 const ana = { reservationId: "R123", guest: "ana@example.com" };
 const bob = { reservationId: "R456", guest: "bob@example.com" };
 
-// Builds an app on a fresh memory store. `codes` records every code the app
-// generated, because a POST response never contains the code.
-async function setup(options: { config?: Partial<Config>; nextCode?: () => string } = {}) {
+// Builds an app, on a fresh memory store by default. `codes` records every code
+// the app generated, because a POST response never contains the code.
+async function setup(options: { config?: Partial<Config>; nextCode?: () => string; store?: BookingStore } = {}) {
   const codes: string[] = [];
   const nextCode = options.nextCode ?? generateCode;
-  const store = createMemoryStore();
+  const store = options.store ?? createMemoryStore();
   const app = await buildApp({
     config: { ...loadConfig({}), ...options.config },
     store,
@@ -45,6 +48,41 @@ describe("POST /bookings", () => {
     expect(codes.every((code) => /^[a-z0-9]{5}$/.test(code))).toBe(true);
     // Each saved code belongs to a different reservation.
     expect(new Set((await saved()).map((b) => b.reservationId)).size).toBe(500);
+  });
+
+  // 100 bookings, not 500: in each round about half of the requests still waiting
+  // get a taken code, so 500 at once could use up the 10 tries and rightly get a 500.
+  it("gives every parallel booking its own code when the generator repeats itself", async () => {
+    let calls = 0;
+    const { post, codes, saved } = await setup({
+      // Every code comes out twice: 00000, 00000, 00001, 00001...
+      nextCode: () => String(Math.floor(calls++ / 2)).padStart(5, "0"),
+    });
+
+    const responses = await Promise.all(Array.from({ length: 100 }, (_, i) => post({ ...ana, reservationId: `R${i}` })));
+
+    expect(responses.every((r) => r.statusCode === 202)).toBe(true);
+    expect(new Set((await saved()).map((b) => b.reservationId)).size).toBe(100);
+    expect(codes.length).toBeGreaterThanOrEqual(150); // half of the first codes were taken
+  });
+
+  // With the file store a write really waits in the middle, so this is where the mutex matters.
+  it("keeps every booking in the file when 300 of them arrive at once, each one twice", async () => {
+    const file = await tempStoreFile();
+    const { post } = await setup({ store: await createFileStore(file) });
+
+    const responses = await Promise.all(
+      Array.from({ length: 600 }, (_, i) => post({ ...ana, reservationId: `R${i % 300}` })),
+    );
+
+    expect(responses.filter((r) => r.statusCode === 202)).toHaveLength(300);
+    expect(responses.filter((r) => r.statusCode === 200)).toHaveLength(300);
+    // A new store on the same file. Every delivery is still pending, so a claim returns them all.
+    const reopened = await createFileStore(file);
+    const deliveries = await reopened.claimDueDeliveries(Date.now(), Date.now());
+    expect(deliveries).toHaveLength(300);
+    expect(new Set(deliveries.map((d) => d.reservationId)).size).toBe(300);
+    expect(new Set(deliveries.map((d) => d.code)).size).toBe(300);
   });
 
   it("is idempotent by reservationId and never returns the code", async () => {

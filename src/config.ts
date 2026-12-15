@@ -9,7 +9,8 @@ export interface Config {
   guestWebhookUrl: string;
   webhookSecret: string; // signs every webhook, the guest device has the same one
   workerIntervalMs: number;
-  // How long a sent message waits for its ack (the lease). Also the timeout of the webhook request.
+  // The lease: how long one attempt has, from the claim to the ack. The webhook
+  // request gets what is left of it, so an attempt has no other deadline.
   ackTimeoutMs: number;
   backoffBaseMs: number;
   backoffCapMs: number;

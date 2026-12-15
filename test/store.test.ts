@@ -124,6 +124,35 @@ describe("file store", () => {
 
     await expect(createFileStore(file)).rejects.toThrow("not valid JSON");
   });
+
+  const record = { booking, delivery };
+  const other = {
+    booking: { ...booking, code: "zz999", reservationId: "R456" },
+    delivery: { ...delivery, messageId: "m2", code: "zz999", reservationId: "R456" },
+  };
+  it.each([
+    ["is not an array", {}, "must hold an array"],
+    ["holds an empty record", [null], "record 0 has no booking.code"],
+    ["has a booking without a code", [{ ...record, booking: { ...booking, code: 7 } }], "record 0 has no booking.code"],
+    [
+      "has a booking without a reservationId",
+      [record, { ...other, booking: { ...other.booking, reservationId: undefined } }],
+      "record 1 has no booking.reservationId",
+    ],
+    ["has a booking without a delivery", [{ booking }], "record 0 has no delivery.messageId"],
+    ["repeats a code", [record, { ...other, booking: { ...other.booking, code: "ab12z" } }], "same booking.code"],
+    [
+      "repeats a reservationId",
+      [record, { ...other, booking: { ...other.booking, reservationId: "R123" } }],
+      "same booking.reservationId",
+    ],
+    ["repeats a messageId", [record, { ...other, delivery }], "same delivery.messageId"],
+  ])("refuses to start on a file that %s", async (_name, content, message) => {
+    const file = await tempStoreFile();
+    await writeFile(file, JSON.stringify(content));
+
+    await expect(createFileStore(file)).rejects.toThrow(message);
+  });
 });
 
 describe("saving changes", () => {
@@ -139,22 +168,66 @@ describe("saving changes", () => {
     expect(saved).toHaveLength(1);
   });
 
-  it("fails the write when the save fails, and saves again on the next write", async () => {
-    let diskIsFull = true;
-    const saved: number[] = [];
+  // A store with one booking, on a disk that can be full.
+  async function setup() {
+    const disk = { isFull: false };
     const store = createMemoryStore({
-      persist: async (records) => {
-        if (diskIsFull) throw new Error("disk full");
-        saved.push(records.length);
+      persist: async () => {
+        if (disk.isFull) throw new Error("disk full");
       },
     });
+    await store.createBooking(booking, delivery);
+    const current = () => store.getDelivery("m1");
+    // Runs one write that can't be saved. The disk works again after it.
+    const failToSave = async (write: () => Promise<unknown>) => {
+      disk.isFull = true;
+      await expect(write()).rejects.toThrow("disk full");
+      disk.isFull = false;
+    };
+    return { store, current, failToSave };
+  }
 
-    await expect(store.createBooking(booking, delivery)).rejects.toThrow("disk full");
-    diskIsFull = false;
+  it("takes back a new booking when the save fails, so a retry creates it", async () => {
+    const { store, failToSave } = await setup();
+    const second: Booking = { ...booking, code: "zz999", reservationId: "R456" };
+    const secondDelivery: Delivery = { ...delivery, messageId: "m2", code: "zz999", reservationId: "R456" };
 
-    // The client retries the same request. It is answered only after the booking is saved.
-    expect(await store.createBooking(booking, delivery)).toMatchObject({ ok: false, conflict: "reservationId" });
-    expect(saved).toEqual([1]);
+    await failToSave(() => store.createBooking(second, secondDelivery));
+
+    expect(await store.getByCode("zz999")).toBeUndefined();
+    expect(await store.getDelivery("m2")).toBeUndefined();
+    expect(await store.createBooking(second, secondDelivery)).toEqual({ ok: true });
+    expect(await store.getByCode("ab12z")).toEqual({ booking, delivery }); // the first one is untouched
+  });
+
+  it("takes back a claim when the save fails, so the next call claims it as the same attempt", async () => {
+    const { store, current, failToSave } = await setup();
+
+    await failToSave(() => store.claimDueDeliveries(1000, 6000));
+
+    expect(await current()).toEqual(delivery); // still pending, with 0 attempts
+    expect(await store.claimDueDeliveries(1000, 6000)).toMatchObject([{ messageId: "m1", attempts: 1 }]);
+  });
+
+  it("takes back an ack when the save fails", async () => {
+    const { store, current, failToSave } = await setup();
+    const [claimed] = await store.claimDueDeliveries(1000, 6000);
+
+    await failToSave(() => store.ackDelivery("m1", 2000));
+
+    expect(await current()).toEqual(claimed); // in flight, not delivered
+    expect(await store.ackDelivery("m1", 3000)).toBe(true);
+    expect(await current()).toMatchObject({ status: "delivered", deliveredAt: 3000 });
+  });
+
+  it("takes back a failed attempt's report when the save fails", async () => {
+    const { store, current, failToSave } = await setup();
+    const [claimed] = await store.claimDueDeliveries(1000, 6000);
+
+    await failToSave(() => store.retryLater("m1", 1, 7000, "timeout"));
+
+    expect(await current()).toEqual(claimed); // in flight, so the worker finds it when its lease ends
+    expect(await store.listExpiredLeases(6000)).toEqual([claimed]);
   });
 });
 

@@ -110,11 +110,13 @@ I asked the team about duplicate POSTs, delivery semantics, GET /:code exposure 
 
 ## AI LOG
 
-I used Claude Code (model Claude Fable 5.2) inside VS Code, in one session.
+I used Claude Code (model Claude Fable 5.2) inside VS Code, in two sessions. Session 1 built the service, one phase at a time. Session 2 was a new session, without the first session's conversation, and it reviewed the finished code.
 
-- **What I gave it.** One prompt with the brief, the stack, the 11 design decisions listed in ASSUMPTIONS, the file layout, the phases and the rules.
-- **What it wrote.** All the code and the tests, and the text of this README except TIME SPENT. It also drafted this section from the session history.
-- **How we worked.** One phase at a time. After each phase it stopped with a summary of what changed, its decisions and the test results, and it committed only after I approved. Phase 3 ran while I was away, and I approved it after I came back.
+- **What I gave it.** Session 1: one prompt with the brief, the stack, the 11 design decisions listed in ASSUMPTIONS, the file layout, the phases and the rules. Session 2: one prompt with six guarantees to try to break, and the rule to change no code.
+- **What it wrote.** All the code and the tests, and the text of this README. The numbers in TIME SPENT come from TIME_LOG.md. It also drafted this section from the session history.
+- **How we worked.** One phase at a time. After each phase it stopped with a summary of what changed, its decisions and the test results, and it committed only after I approved.
+- **The unattended agent.** Phase 3 (the file store and the failure tests) was run by an AI agent with nobody watching, while I was away. It took about 3 minutes. I reviewed and approved its work when I came back, like every other phase. TIME_LOG.md marks where it started and ended.
+- **The review session.** Session 2 read this README, the code and the tests, ran `npm test` and `npm run demo`, and wrote throwaway scripts outside the repo to try to break each guarantee. It changed no code and no tests. Its only edits are this section, TIME SPENT and TIME_LOG.md.
 - **Where it chose differently from my prompt, and I accepted.**
   - It added `@types/node`, which was not in my dependency list.
   - When a lease ends it puts the message back to pending with a backoff delay, instead of sending again at once. Otherwise a guest that never acks would be hit every 5 seconds.
@@ -128,3 +130,13 @@ I used Claude Code (model Claude Fable 5.2) inside VS Code, in one session.
 - **How it checked its work.** Type check and tests after every phase. It broke the guest dedup, the lease expiry and the file writes on purpose to see the tests fail. It killed the server process and started a new one on the same file.
 
 ## TIME SPENT
+
+2 h 36 min of work. Breaks are not counted.
+
+| Part | Time |
+| --- | --- |
+| Planning | 38 min |
+| Development, phases 0 to 5 | 1 h 37 min |
+| Code review in a second session | 21 min |
+
+In development the AI was building for 26 min, 3 of them the unattended agent in Phase 3. The rest was my review and approval of each phase. The review session ran on a slow connection, so its time includes waiting on the network. TIME_LOG.md has every entry.

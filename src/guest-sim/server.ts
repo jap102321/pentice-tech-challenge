@@ -35,7 +35,9 @@ export function buildGuestSim({ serverUrl, secret, slowMs = 6000, logger = false
   let mode = options.mode ?? "online";
   const seen = new Set<string>();
   const inbox: Message[] = [];
-  const app = Fastify({ logger });
+  // After a request is cut off, fetch opens a spare connection and sends nothing
+  // on it. A normal close would wait for that connection, so close them all.
+  const app = Fastify({ logger, forceCloseConnections: true });
 
   // Keep the raw body next to the parsed one: a signature covers the exact
   // bytes that were sent, not a re-serialized copy of them.

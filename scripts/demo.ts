@@ -53,7 +53,7 @@ const device = await guest.listen({ port: 0, host: "127.0.0.1" });
 const worker = startDeliveryWorker({
   config,
   store,
-  send: createWebhookChannel(`${device}/webhook`, config.ackTimeoutMs, config.webhookSecret),
+  send: createWebhookChannel(`${device}/webhook`, config.webhookSecret),
   // The worker's own log lines, printed as plain text instead of JSON.
   log: {
     info(details: unknown, message?: string) {

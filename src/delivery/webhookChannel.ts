@@ -6,11 +6,12 @@ export interface GuestMessage {
   reservationId: string;
 }
 
-// Sends one message to the guest device. Resolves on a 2xx, rejects on anything else.
-export type SendToGuest = (message: GuestMessage) => Promise<void>;
+// Sends one message to the guest device. Resolves on a 2xx, rejects on anything
+// else, also when there is no answer after timeoutMs.
+export type SendToGuest = (message: GuestMessage, timeoutMs: number) => Promise<void>;
 
-export function createWebhookChannel(url: string, timeoutMs: number, secret: string): SendToGuest {
-  return async (message) => {
+export function createWebhookChannel(url: string, secret: string): SendToGuest {
+  return async (message, timeoutMs) => {
     const body = JSON.stringify(message);
     const response = await fetch(url, {
       method: "POST",

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { sign } from "../src/delivery/signature";
-import { createWebhookChannel } from "../src/delivery/webhookChannel";
+import { createWebhookChannel, type SendToGuest } from "../src/delivery/webhookChannel";
 import { startDeliveryWorker } from "../src/delivery/worker";
 import { buildGuestSim, type Mode } from "../src/guest-sim/server";
 import type { BookingStore } from "../src/store/BookingStore";
@@ -53,14 +53,11 @@ async function start(options: { mode?: Mode; slowMs?: number; store?: BookingSto
   const worker = startDeliveryWorker({
     config,
     store,
-    send: createWebhookChannel(`${guestUrl}/webhook`, config.ackTimeoutMs, config.webhookSecret),
+    send: createWebhookChannel(`${guestUrl}/webhook`, config.webhookSecret),
   });
 
   const stop = async () => {
     await worker.stop();
-    // A slow guest can still be waiting on the fake clock. Let that wait end,
-    // or the guest server never finishes closing.
-    await vi.runOnlyPendingTimersAsync();
     await guest.close();
     await app.close();
   };
@@ -166,6 +163,73 @@ describe("delivery to the guest", () => {
     await eventually(async () => expect((await second.delivery()).status).toBe("delivered"));
     expect(await second.inbox()).toEqual([theMessage]);
     expect((await second.book()).json()).toEqual({ reservationId: "R123", status: "delivered" });
+  });
+});
+
+// The worker without HTTP: a disk that takes saveMs for each save, and no
+// backoff, so a message that failed is due again at once.
+describe("one open request per message", () => {
+  const ackTimeoutMs = 300;
+  const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+  async function setup(saveMs: number, send: SendToGuest) {
+    const store = createMemoryStore({ persist: () => wait(saveMs) });
+    const app = await buildApp({ config, store });
+    const worker = startDeliveryWorker({
+      config: { ...config, ackTimeoutMs, backoffBaseMs: 0, backoffCapMs: 0 },
+      store,
+      send,
+    });
+    running.push(async () => {
+      const stopped = worker.stop();
+      await vi.advanceTimersByTimeAsync(ackTimeoutMs * 2); // the open sends end on the fake clock
+      await stopped;
+    });
+    return (reservationId: string) => app.inject({ method: "POST", url: "/bookings", payload: { ...ana, reservationId } });
+  }
+
+  it("never sends a message again while an earlier request for it is still open", async () => {
+    const open = new Set<string>();
+    let sends = 0;
+    let overlaps = 0;
+    // A guest that never answers. Here a cut off request takes two ticks to end,
+    // so a tick always finds the lease over while the request is still open.
+    const book = await setup(3, async ({ messageId }, timeoutMs) => {
+      sends++;
+      if (open.has(messageId)) overlaps++;
+      open.add(messageId);
+      await wait(timeoutMs + 2 * config.workerIntervalMs);
+      open.delete(messageId);
+      throw new Error("timed out");
+    });
+
+    const posts = [];
+    for (let i = 0; i < 12; i++) {
+      posts.push(book(`R${i}`));
+      await vi.advanceTimersByTimeAsync(70);
+    }
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect((await Promise.all(posts)).every((r) => r.statusCode === 202)).toBe(true);
+    expect(sends).toBeGreaterThan(100);
+    expect(overlaps).toBe(0);
+  });
+
+  it("starts the lease at the claim, and gives the request what is left of it", async () => {
+    const saveMs = 50;
+    const timeouts: number[] = [];
+    // The guest takes every request but never acks. So each later tick first
+    // saves an expired lease, and only then claims.
+    const book = await setup(saveMs, async (_message, timeoutMs) => void timeouts.push(timeoutMs));
+
+    const post = book("R123");
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect((await post).statusCode).toBe(202);
+    expect(timeouts.length).toBeGreaterThanOrEqual(3);
+    // Only the save of the claim itself comes off the lease. The first claim is
+    // left out: it also waited for the save of the booking.
+    expect(new Set(timeouts.slice(1))).toEqual(new Set([ackTimeoutMs - saveMs]));
   });
 });
 
