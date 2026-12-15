@@ -14,7 +14,6 @@ export function isSignedBy(secret: string, body: string, signature: unknown): bo
   if (typeof signature !== "string") return false;
   const expected = Buffer.from(sign(body, secret));
   const given = Buffer.from(signature);
-  // Constant-time compare, so the answer's timing says nothing about the right
-  // signature. timingSafeEqual throws on different lengths, so check that first.
+  // Constant time, so timing leaks nothing. It throws on different lengths, so check those first.
   return given.length === expected.length && timingSafeEqual(given, expected);
 }

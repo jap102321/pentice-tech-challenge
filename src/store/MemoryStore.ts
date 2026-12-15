@@ -2,7 +2,7 @@ import type { BookingRecord, BookingStore, Delivery } from "./BookingStore";
 import { createMutex } from "./mutex";
 
 export interface MemoryStoreOptions {
-  // The file store passes both: the records it loaded, and how to save them.
+  // The file store passes both: what it loaded, and how to save.
   records?: BookingRecord[];
   persist?: (records: BookingRecord[]) => Promise<void>;
 }
@@ -22,18 +22,12 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
   }
   records.forEach(add);
 
-  // Runs one change under the lock and saves it before the caller gets the
-  // result, so an answer is never ahead of what is saved. The change adds to
-  // `undos` how to take back each thing it did. No undos means that nothing
-  // changed, so there is nothing to save. If the save fails, the undos run and
-  // the call fails: memory is again what the file holds.
-  // Reads don't take the lock: they can see a change a moment before it is
-  // saved, or before it is undone.
+  // Runs one change under the lock and saves it. If the save fails, the change is undone and the call fails.
   const write = <T>(change: (undos: Undo[]) => T) =>
     exclusive(async () => {
       const undos: Undo[] = [];
       const result = change(undos);
-      if (undos.length === 0) return result;
+      if (undos.length === 0) return result; // nothing changed, nothing to save
       try {
         await persist?.([...byCode.values()]);
       } catch (error) {
@@ -43,15 +37,14 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
       return result;
     });
 
-  // Every change to a stored delivery goes through here, so it can be undone.
+  // The only way to change a stored delivery, so every change can be undone.
   function update(undos: Undo[], delivery: Delivery, changes: Partial<Delivery>) {
     const before = { ...delivery };
     undos.push(() => Object.assign(delivery, before));
     Object.assign(delivery, changes);
   }
 
-  // ponytail: this walks every delivery, delivered ones too, on each worker tick.
-  // Keep a separate list of open deliveries if the volume grows.
+  // Limit: walks every delivery on each tick, delivered ones too. Keep a list of open ones if the volume grows.
   const select = (wanted: (delivery: Delivery) => boolean) => [...deliveries.values()].filter(wanted);
 
   return {
@@ -70,6 +63,7 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
         return { ok: true };
       }),
 
+    // Reads take no lock, so they can see a change just before it is saved or undone.
     getByCode: async (code) => structuredClone(byCode.get(code)),
     getDelivery: async (messageId) => structuredClone(deliveries.get(messageId)),
 
@@ -86,8 +80,7 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
     retryLater: (messageId, attempts, nextAttemptAt, error) =>
       write((undos) => {
         const delivery = deliveries.get(messageId);
-        // A failure report can arrive late. If the ack already landed, or a newer
-        // attempt is in flight, the report is stale and must not undo them.
+        // A late report must not undo an ack or a newer attempt.
         if (!delivery || delivery.status !== "in_flight" || delivery.attempts !== attempts) return;
         update(undos, delivery, { status: "pending", nextAttemptAt, leaseUntil: null, lastError: error });
       }),
@@ -96,7 +89,7 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
       write((undos) => {
         const delivery = deliveries.get(messageId);
         if (!delivery) return false;
-        // Idempotent. A late ack still counts, whatever the status is by now.
+        // A late ack still counts, and a repeated one changes nothing.
         if (delivery.status !== "delivered") {
           update(undos, delivery, { status: "delivered", deliveredAt: now, leaseUntil: null });
         }

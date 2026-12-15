@@ -27,18 +27,15 @@ export interface GuestSimOptions {
   logger?: boolean;
 }
 
-// A fake guest device. It gets confirmations on POST /webhook and acks them to
-// the booking server. GET /inbox is what the guest really saw.
+// A fake guest device: takes confirmations on POST /webhook, acks them, and shows them on GET /inbox.
 export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, logger = false, ...options }: GuestSimOptions) {
   let mode = options.mode ?? "online";
   const seen = new Set<string>();
   const inbox: GuestMessage[] = [];
-  // After a request is cut off, fetch opens a spare connection and sends nothing
-  // on it. A normal close would wait for that connection, so close them all.
+  // After a cut-off request, fetch opens a spare silent connection. A normal close would wait for it.
   const app = Fastify({ logger, forceCloseConnections: true });
 
-  // Keep the raw body next to the parsed one: a signature covers the exact
-  // bytes that were sent, not a re-serialized copy of them.
+  // The signature covers the exact bytes sent, so keep the raw body next to the parsed one.
   const rawBodies = new WeakMap<FastifyRequest, string>();
   const parseJson = app.getDefaultJsonParser("error", "error");
   app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
@@ -52,23 +49,21 @@ export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, log
       const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(ACK_REQUEST_TIMEOUT_MS) });
       await response.body?.cancel();
     } catch (error) {
-      // Nothing to repair here: with no ack the server sends the message again, and we ack again.
+      // Nothing to repair: with no ack the server sends the message again, and we ack again.
       app.log.warn({ err: error, messageId }, "the ack did not reach the server");
     }
   }
 
   app.post<{ Body: GuestMessage }>("/webhook", { schema: { body: messageSchema } }, async (request, reply) => {
     if (mode === "offline") return reply.code(503).send({ error: "guest device is offline" });
-    // Only the booking server knows the secret. Anything else is not shown to the guest.
+    // Only the booking server knows the secret.
     if (!isSignedBy(secret, rawBodies.get(request) ?? "", request.headers[SIGNATURE_HEADER])) {
       return reply.code(401).send({ error: "bad signature" });
     }
     if (mode === "slow") await sleep(slowMs);
 
     const message = request.body;
-    // The server delivers at least once, so the same messageId can come again.
-    // The guest sees it only the first time. A repeat is still acked, because
-    // it means the server never got the first ack.
+    // A repeat is not shown again but still acked: it means the server never got the first ack.
     const duplicate = seen.has(message.messageId);
     if (!duplicate) {
       seen.add(message.messageId);

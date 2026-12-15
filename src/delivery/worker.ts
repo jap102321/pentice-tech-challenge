@@ -12,12 +12,9 @@ export interface WorkerDeps {
   log?: Pick<FastifyBaseLogger, "info" | "error">;
 }
 
-// Sends the pending deliveries and keeps retrying them until they are acked.
-// It only talks to the store, so it also picks up what an earlier process left behind.
+// Sends the pending deliveries and retries them until acked, also the ones an earlier process left in the store.
 export function startDeliveryWorker({ config, store, send, now = Date.now, log }: WorkerDeps) {
-  // The attempts of this process that are still running, by messageId. One ends
-  // when its request is over and, if it failed, the failure is saved.
-  const sending = new Map<string, Promise<void>>();
+  const sending = new Map<string, Promise<void>>(); // the attempts still running in this process, by messageId
   let timer: NodeJS.Timeout | undefined;
   let ticking = Promise.resolve();
   let stopped = false;
@@ -25,20 +22,23 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
   const retryAt = (attempts: number) => now() + backoffMs(attempts, config.backoffBaseMs, config.backoffCapMs);
 
   async function tick() {
-    // Sent, but no ack came before the lease ended: that attempt failed.
-    for (const expired of await store.listExpiredLeases(now())) {
-      // Its request is still open. It is being cut off and reports its own
-      // failure. Putting it back here could send it again before that.
-      if (sending.has(expired.messageId)) continue;
-      log?.info({ messageId: expired.messageId, attempt: expired.attempts }, "no ack, will retry");
-      await store.retryLater(expired.messageId, expired.attempts, retryAt(expired.attempts), "no ack before the lease ended");
-    }
+    await retryExpired();
+    await sendDue();
+  }
 
-    // The claim marks each delivery in_flight BEFORE it is sent, so the next
-    // tick can't pick the same message while it is still on its way. That is
-    // why the sends are not awaited here: one slow guest does not hold the rest.
-    // ponytail: no limit on parallel sends. Claim in batches if the volume grows.
-    const claimedAt = now(); // read again: the saves above take time, and the lease starts here
+  async function retryExpired() {
+    for (const { messageId, attempts } of await store.listExpiredLeases(now())) {
+      // Its request is still open and reports its own failure. A retry now could open a second one.
+      if (sending.has(messageId)) continue;
+      log?.info({ messageId, attempt: attempts }, "no ack, will retry");
+      await store.retryLater(messageId, attempts, retryAt(attempts), "no ack before the lease ended");
+    }
+  }
+
+  // Limit: no cap on parallel sends. Claim in batches if the volume grows.
+  async function sendDue() {
+    const claimedAt = now(); // the lease starts here, so read the clock right before the claim
+    // Claimed before it is sent, so no other tick can pick it. Not awaited, so a slow guest does not hold the rest.
     for (const delivery of await store.claimDueDeliveries(claimedAt, claimedAt + config.ackTimeoutMs)) {
       const { messageId } = delivery;
       const attempt = deliver(delivery)
@@ -55,10 +55,9 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
       // The lease is the only deadline: the request gets what is left of it.
       const timeLeft = Math.max(0, leaseUntil! - now());
       await send({ messageId, confirmationCode: delivery.code, reservationId: delivery.reservationId }, timeLeft);
-      // A 2xx only means the device got the request. The delivery stays
-      // in_flight until the ack arrives or the lease ends.
+      // A 2xx is not an ack: the delivery stays in_flight until the ack arrives or the lease ends.
     } catch (error) {
-      const reason = describe(error);
+      const reason = reasonOf(error);
       log?.info({ messageId, attempt: attempts, reason }, "send failed, will retry");
       await store.retryLater(messageId, attempts, retryAt(attempts), reason);
     }
@@ -87,9 +86,8 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
   };
 }
 
-// fetch hides the real reason (ECONNREFUSED, timeout...) in error.cause. For
-// "localhost" the cause has an empty message and only a code, so fall back to it.
-function describe(error: unknown): string {
+// fetch hides the real reason in error.cause. For "localhost" its message is empty, so fall back to the code.
+function reasonOf(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const cause = error.cause as { message?: string; code?: string } | undefined;
   const reason = cause?.message || cause?.code;

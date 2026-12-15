@@ -10,8 +10,7 @@ import { tempStoreFile } from "./tempStoreFile";
 const ana = { reservationId: "R123", guest: "ana@example.com" };
 const bob = { reservationId: "R456", guest: "bob@example.com" };
 
-// Builds an app, on a fresh memory store by default. `codes` records every code
-// the app generated, because a POST response never contains the code.
+// `codes` records every generated code, because a POST response never contains it.
 async function setup(options: { config?: Partial<Config>; nextCode?: () => string; store?: BookingStore } = {}) {
   const codes: string[] = [];
   const nextCode = options.nextCode ?? generateCode;
@@ -50,8 +49,7 @@ describe("POST /bookings", () => {
     expect(new Set((await saved()).map((b) => b.reservationId)).size).toBe(500);
   });
 
-  // 100 bookings, not 500: in each round about half of the requests still waiting
-  // get a taken code, so 500 at once could use up the 10 tries and rightly get a 500.
+  // 100, not 500: about half of the waiting requests fail each round, so 500 could run out of their 10 tries.
   it("gives every parallel booking its own code when the generator repeats itself", async () => {
     let calls = 0;
     const { post, codes, saved } = await setup({
@@ -77,7 +75,7 @@ describe("POST /bookings", () => {
 
     expect(responses.filter((r) => r.statusCode === 202)).toHaveLength(300);
     expect(responses.filter((r) => r.statusCode === 200)).toHaveLength(300);
-    // A new store on the same file. Every delivery is still pending, so a claim returns them all.
+    // Every delivery is still pending, so a claim on the reopened store returns them all.
     const reopened = await createFileStore(file);
     const deliveries = await reopened.claimDueDeliveries(Date.now(), Date.now());
     expect(deliveries).toHaveLength(300);
@@ -225,8 +223,7 @@ describe("GET /:code", () => {
     expect((await post(ana)).statusCode).toBe(202);
   });
 
-  // Fastify adds a HEAD route to every GET route, and the rate limiter counts it
-  // apart. HEAD would be a second, separate budget for guessing codes.
+  // HEAD would get its own rate limit, a second budget for guessing codes.
   it("has no HEAD route that could be used to guess codes", async () => {
     const { app, post } = await setup({ nextCode: () => "ab12z" });
     await post(ana);

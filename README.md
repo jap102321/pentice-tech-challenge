@@ -119,12 +119,13 @@ I used Claude Code (model Claude Fable 5.2) inside VS Code, in three sessions. S
 - **How we worked.** One phase at a time. After each phase it stopped with a summary of what changed, its decisions and the test results, and it committed only after I approved.
 - **The unattended agent.** Phase 3 (the file store and the failure tests) was run by an AI agent with nobody watching, while I was away. It took about 3 minutes. I reviewed and approved its work when I came back, like every other phase. TIME_LOG.md marks where it started and ended.
 - **The review session.** Session 2 read this README, the code and the tests, ran `npm test` and `npm run demo`, and wrote throwaway scripts outside the repo to try to break each guarantee. It changed no code and no tests. Its only edits are this section, TIME SPENT and TIME_LOG.md.
-- **What the review found, and the fixes.** Session 3 worked in three phases (6 to 8), with the same stop and approval after each one.
+- **What the review found, and the fixes.** Session 3 worked in four phases (6 to 9), with the same stop and approval after each one.
   - The broken guarantee: with a guest that never answers, the same message could have two requests open at once (24 of 8221 sends). Now a message is not sent again while a request for it is open, and the request ends with its lease. The same kind of load, in a shorter run, gave 0 of 3893.
   - A failed save left the change in memory but not in the file. Now it is undone.
   - `npm run guest` did nothing before Node 22.18, bad config and broken store files were accepted, and so was a blank `reservationId`. All fixed.
   - New tests for parallel writes, repeated codes, and a real crash: start the server, kill it, start it again. Each fix was broken on purpose once to see its test fail.
   - It also found and fixed an older test that sometimes hung. It skipped one cleanup (one function for the app and worker wiring), because it would not have been shorter.
+  - The last phase was for readability: every comment cut to one line, and the worker's tick split into two named steps. No behaviour changed.
 - **Where it chose differently from my prompt, and I accepted.**
   - It added `@types/node`, which was not in my dependency list.
   - When a lease ends it puts the message back to pending with a backoff delay, instead of sending again at once. Otherwise a guest that never acks would be hit every 5 seconds.
@@ -139,13 +140,13 @@ I used Claude Code (model Claude Fable 5.2) inside VS Code, in three sessions. S
 
 ## TIME SPENT
 
-3 h 20 min of work in total. Breaks are not counted.
+3 h 24 min of work in total. Breaks are not counted.
 
 | Part | Time |
 | --- | --- |
 | Planning | 38 min |
 | Development, phases 0 to 5 | 1 h 37 min |
 | Code review in a second session | 21 min |
-| Code review solutions, phases 6 to 8 | 44 min |
+| Code review solutions, phases 6 to 9 | 48 min |
 
-In development the AI was building for 26 min, 3 of them the unattended agent in Phase 3. In the code review solutions it was building for 29 min. The rest was my review and approval of each phase, and preparing the prompt for the fixes. The review and the solutions ran on a slow connection, so their time includes waiting on the network. TIME_LOG.md has every entry.
+In development the AI was building for 26 min, 3 of them the unattended agent in Phase 3. In the code review solutions it was building for 32 min. The rest was my review and approval of each phase, and preparing the prompt for the fixes. The review and the solutions ran on a slow connection, so their time includes waiting on the network. TIME_LOG.md has every entry.

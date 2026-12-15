@@ -14,8 +14,7 @@ const ana = { reservationId: "R123", guest: "ana@example.com" };
 const code = "ab12z"; // every test here makes one booking, with this code
 const theMessage = { messageId: expect.any(String), confirmationCode: code, reservationId: "R123" };
 
-// Short timeouts, so a delivery with several retries fits in a fraction of a second.
-// The rate limit is lifted because these tests poll GET /:code many times a second.
+// Short waits, so retries fit in a test. No real rate limit, because the tests poll GET /:code.
 const config = {
   ...loadConfig({}),
   workerIntervalMs: 10,
@@ -25,14 +24,12 @@ const config = {
   rateLimitMax: 100_000,
 };
 
-// Fake clock: Date.now() and the worker's timer only move when a test moves
-// them. The HTTP calls between the servers are real, so they are not faked.
+// The clock is fake and only moves when a test moves it. HTTP between the servers is real.
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 });
 
-// Checks again and again until it passes. With a fake clock, vi.waitFor also
-// moves the clock forward by `interval` before each check, so the worker keeps ticking.
+// vi.waitFor moves the fake clock by `interval` before each check, so the worker keeps ticking.
 const eventually = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 5000, interval: 20 });
 
 const running: Array<() => Promise<void>> = [];
@@ -41,8 +38,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-// The real thing on localhost: booking server, worker and guest device, each
-// talking over HTTP on a free port.
+// Booking server, worker and guest device on localhost, talking over HTTP.
 async function start(options: { mode?: Mode; slowMs?: number; store?: BookingStore } = {}) {
   const store = options.store ?? createMemoryStore();
   const app = await buildApp({ config, store, generateCode: () => code });
@@ -139,8 +135,7 @@ describe("delivery to the guest", () => {
 
     await eventually(async () => expect((await delivery()).status).toBe("delivered"));
 
-    // The server gave up on the first attempt and sent again. But the message
-    // had arrived, and its ack counted when it finally came.
+    // The server had sent again, but the first message had arrived and its late ack counted.
     expect(await status()).toMatchObject({ lastError: expect.any(String) });
     expect((await delivery()).attempts).toBeGreaterThanOrEqual(2);
     expect(await inbox()).toEqual([theMessage]);
@@ -153,8 +148,7 @@ describe("delivery to the guest", () => {
     const first = await start({ mode: "offline", store: await createFileStore(file) });
     await first.book();
     await eventually(async () => expect((await first.delivery()).attempts).toBeGreaterThanOrEqual(1));
-    // Nothing is flushed on shutdown: every change is already in the file when
-    // its request is answered. So for the data, stopping here is like a crash.
+    // Every change is already in the file, so for the data this stop is like a crash.
     await first.stop();
 
     // Second instance: all it has is the file.
@@ -166,8 +160,7 @@ describe("delivery to the guest", () => {
   });
 });
 
-// The worker without HTTP: a disk that takes saveMs for each save, and no
-// backoff, so a message that failed is due again at once.
+// The worker without HTTP. Each save takes saveMs, and with no backoff a failed message is due at once.
 describe("one open request per message", () => {
   const ackTimeoutMs = 300;
   const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -192,8 +185,7 @@ describe("one open request per message", () => {
     const open = new Set<string>();
     let sends = 0;
     let overlaps = 0;
-    // A guest that never answers. Here a cut off request takes two ticks to end,
-    // so a tick always finds the lease over while the request is still open.
+    // Never answers. A cut-off request ends two ticks late, so a tick always sees the lease over and it still open.
     const book = await setup(3, async ({ messageId }, timeoutMs) => {
       sends++;
       if (open.has(messageId)) overlaps++;
@@ -218,8 +210,7 @@ describe("one open request per message", () => {
   it("starts the lease at the claim, and gives the request what is left of it", async () => {
     const saveMs = 50;
     const timeouts: number[] = [];
-    // The guest takes every request but never acks. So each later tick first
-    // saves an expired lease, and only then claims.
+    // Never acks, so each later tick saves an expired lease before it claims.
     const book = await setup(saveMs, async (_message, timeoutMs) => void timeouts.push(timeoutMs));
 
     const post = book("R123");
@@ -227,8 +218,7 @@ describe("one open request per message", () => {
 
     expect((await post).statusCode).toBe(202);
     expect(timeouts.length).toBeGreaterThanOrEqual(3);
-    // Only the save of the claim itself comes off the lease. The first claim is
-    // left out: it also waited for the save of the booking.
+    // Only the claim's own save comes off the lease. The first claim also waited for the booking's save.
     expect(new Set(timeouts.slice(1))).toEqual(new Set([ackTimeoutMs - saveMs]));
   });
 });

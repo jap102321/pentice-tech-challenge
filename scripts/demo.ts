@@ -1,6 +1,4 @@
-// npm run demo
-// One booking and a flaky guest device, to watch the delivery guarantees work.
-// Both servers run in this process on free local ports. Nothing leaves this machine.
+// npm run demo: one booking and a flaky guest. Both servers run in this process, nothing leaves this machine.
 import { setTimeout as sleep } from "node:timers/promises";
 import { buildApp } from "../src/app";
 import { loadConfig } from "../src/config";

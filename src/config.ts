@@ -7,16 +7,14 @@ export interface Config {
   rateLimitMax: number; // GET /:code requests per minute, per IP
   maskGuestContact: boolean;
   guestWebhookUrl: string;
-  webhookSecret: string; // signs every webhook, the guest device has the same one
+  webhookSecret: string; // the guest device needs the same one
   workerIntervalMs: number;
-  // The lease: how long one attempt has, from the claim to the ack. The webhook
-  // request gets what is left of it, so an attempt has no other deadline.
-  ackTimeoutMs: number;
+  ackTimeoutMs: number; // the lease: the only deadline of an attempt, from the claim to the ack
   backoffBaseMs: number;
   backoffCapMs: number;
 }
 
-// Config comes only from environment variables. Tests pass their own object.
+// Reads only environment variables. Tests pass their own.
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const store = env.STORE ?? "file";
   if (store !== "file" && store !== "memory") throw new Error(`STORE must be "file" or "memory", got "${store}"`);
@@ -33,18 +31,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     workerIntervalMs: readNumber(env, "WORKER_INTERVAL_MS", 500, 10),
     ackTimeoutMs: readNumber(env, "ACK_TIMEOUT_MS", 5000, 100),
     backoffBaseMs,
-    backoffCapMs: readNumber(env, "BACKOFF_CAP_MS", 60_000, backoffBaseMs), // a cap below the base makes no sense
+    backoffCapMs: readNumber(env, "BACKOFF_CAP_MS", 60_000, backoffBaseMs), // never below the base
   };
 }
 
-// The longest wait a Node timer can do. Anything above it fires at once.
+// The longest wait a Node timer can do. Above it, the timer fires at once.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-// Fail at startup on a bad value, instead of running with NaN or a useless number.
+// Fails at startup on a bad value, instead of running with NaN or a useless number.
 export function readNumber(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max = MAX_TIMER_MS): number {
-  const value = Number(env[name] ?? fallback);
+  const raw = env[name] ?? fallback;
+  const value = Number(raw);
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw new Error(`${name} must be a whole number from ${min} to ${max}, got "${env[name] ?? fallback}"`);
+    throw new Error(`${name} must be a whole number from ${min} to ${max}, got "${raw}"`);
   }
   return value;
 }

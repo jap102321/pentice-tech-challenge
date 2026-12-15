@@ -3,11 +3,7 @@ import { dirname } from "node:path";
 import type { BookingRecord, BookingStore } from "./BookingStore";
 import { createMemoryStore } from "./MemoryStore";
 
-// The memory store plus a JSON file. The file is read once at startup and
-// written again after every change, so a new process continues where the old
-// one stopped. Reads are served from memory.
-// ponytail: one full-file write per change. Use an append-only log, or group
-// the writes, if the volume grows.
+// The memory store plus a JSON file, read once at startup and written after every change.
 export async function createFileStore(path: string): Promise<BookingStore> {
   await mkdir(dirname(path), { recursive: true });
   return createMemoryStore({ records: await load(path), persist: (records) => save(path, records) });
@@ -25,7 +21,7 @@ async function load(path: string): Promise<BookingRecord[]> {
   try {
     records = JSON.parse(text);
   } catch (cause) {
-    // Stop here. Starting with an empty store would hide the lost bookings.
+    // Starting with an empty store would hide the lost bookings.
     throw new Error(`The store file ${path} is not valid JSON`, { cause });
   }
   const problem = findProblem(records);
@@ -33,8 +29,7 @@ async function load(path: string): Promise<BookingRecord[]> {
   return records as BookingRecord[];
 }
 
-// Checks the three fields the store finds its records by. With one missing or
-// repeated, a booking would be lost without a sign.
+// Checks the fields the store finds records by. One missing or repeated would silently lose a booking.
 function findProblem(records: unknown): string | undefined {
   if (!Array.isArray(records)) return "it must hold an array of records";
   const seen = new Set<string>();
@@ -52,11 +47,10 @@ function findProblem(records: unknown): string | undefined {
   }
 }
 
-// Write everything to a temp file, then rename it over the real file. The
-// rename is atomic, so a crash leaves the old file or the new one, never half
-// of one. flush makes sure the data is on disk before the rename.
+// Flush, then rename: a crash leaves the old file or the new one, never half of one.
 async function save(path: string, records: BookingRecord[]) {
   const temp = `${path}.tmp`;
+  // Limit: writes everything on every change. Use an append-only log if the volume grows.
   await writeFile(temp, JSON.stringify(records, null, 2), { flush: true });
   await rename(temp, path);
 }
