@@ -52,6 +52,7 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
       }),
 
     getByCode: async (code) => structuredClone(byCode.get(code)),
+    getDelivery: async (messageId) => structuredClone(deliveries.get(messageId)),
 
     claimDueDeliveries: (now, leaseUntil) =>
       write(() => {

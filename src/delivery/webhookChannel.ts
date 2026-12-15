@@ -1,3 +1,5 @@
+import { SIGNATURE_HEADER, sign } from "./signature";
+
 export interface GuestMessage {
   messageId: string;
   confirmationCode: string;
@@ -7,12 +9,14 @@ export interface GuestMessage {
 // Sends one message to the guest device. Resolves on a 2xx, rejects on anything else.
 export type SendToGuest = (message: GuestMessage) => Promise<void>;
 
-export function createWebhookChannel(url: string, timeoutMs: number): SendToGuest {
+export function createWebhookChannel(url: string, timeoutMs: number, secret: string): SendToGuest {
   return async (message) => {
+    const body = JSON.stringify(message);
     const response = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(message),
+      // Signed, so the device can tell the message is from us and was not changed on the way.
+      headers: { "content-type": "application/json", [SIGNATURE_HEADER]: sign(body, secret) },
+      body,
       signal: AbortSignal.timeout(timeoutMs),
     });
     await response.body?.cancel(); // only the status matters

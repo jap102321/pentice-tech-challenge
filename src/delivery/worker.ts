@@ -80,8 +80,11 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
   };
 }
 
-// fetch hides the real reason (ECONNREFUSED, timeout...) in error.cause.
+// fetch hides the real reason (ECONNREFUSED, timeout...) in error.cause. For
+// "localhost" the cause has an empty message and only a code, so fall back to it.
 function describe(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
-  return error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message;
+  const cause = error.cause as { message?: string; code?: string } | undefined;
+  const reason = cause?.message || cause?.code;
+  return reason ? `${error.message}: ${reason}` : error.message;
 }

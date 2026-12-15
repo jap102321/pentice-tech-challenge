@@ -75,6 +75,22 @@ export async function buildApp(deps: AppDeps) {
     return { messageId, status: "delivered" };
   });
 
+  // Where a delivery stands. Like the ack, the only key is the messageId. The
+  // confirmation code is left out: it only travels to the guest.
+  app.get<{ Params: { messageId: string } }>("/deliveries/:messageId", async (request) => {
+    const delivery = await store.getDelivery(request.params.messageId);
+    if (!delivery) throw httpError(404, "No delivery with this messageId");
+    return {
+      messageId: delivery.messageId,
+      reservationId: delivery.reservationId,
+      status: delivery.status,
+      attempts: delivery.attempts,
+      lastError: delivery.lastError,
+      createdAt: iso(delivery.createdAt),
+      deliveredAt: iso(delivery.deliveredAt),
+    };
+  });
+
   // 5-char codes can be guessed, so this is the only rate limited route.
   app.get<{ Params: { code: string } }>(
     "/:code",
@@ -91,12 +107,8 @@ export async function buildApp(deps: AppDeps) {
         code: booking.code,
         reservationId: booking.reservationId,
         guest: config.maskGuestContact ? maskContact(booking.guest) : booking.guest,
-        createdAt: new Date(booking.createdAt).toISOString(),
-        delivery: {
-          status: delivery.status,
-          attempts: delivery.attempts,
-          deliveredAt: delivery.deliveredAt === null ? null : new Date(delivery.deliveredAt).toISOString(),
-        },
+        createdAt: iso(booking.createdAt),
+        delivery: { status: delivery.status, attempts: delivery.attempts, deliveredAt: iso(delivery.deliveredAt) },
       };
     },
   );
@@ -118,6 +130,11 @@ function pendingDelivery(booking: Booking): Delivery {
     createdAt: booking.createdAt,
     deliveredAt: null,
   };
+}
+
+// Times are stored as epoch ms and shown as ISO strings.
+function iso(time: number | null) {
+  return time === null ? null : new Date(time).toISOString();
 }
 
 // Fastify turns an error with a statusCode into a JSON reply with that status.

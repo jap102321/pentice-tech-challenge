@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
 import { loadConfig } from "../src/config";
+import { sign } from "../src/delivery/signature";
 import { createWebhookChannel } from "../src/delivery/webhookChannel";
 import { startDeliveryWorker } from "../src/delivery/worker";
 import { buildGuestSim, type Mode } from "../src/guest-sim/server";
@@ -38,12 +39,12 @@ async function start(options: { mode?: Mode; store?: BookingStore } = {}) {
   const store = options.store ?? createMemoryStore();
   const app = await buildApp({ config, store, generateCode: () => code });
   const appUrl = await app.listen({ port: 0, host: "127.0.0.1" });
-  const guest = buildGuestSim({ serverUrl: appUrl, mode: options.mode });
+  const guest = buildGuestSim({ serverUrl: appUrl, secret: config.webhookSecret, mode: options.mode });
   const guestUrl = await guest.listen({ port: 0, host: "127.0.0.1" });
   const worker = startDeliveryWorker({
     config,
     store,
-    send: createWebhookChannel(`${guestUrl}/webhook`, config.ackTimeoutMs),
+    send: createWebhookChannel(`${guestUrl}/webhook`, config.ackTimeoutMs, config.webhookSecret),
   });
 
   const stop = async () => {
@@ -124,15 +125,78 @@ describe("delivery to the guest", () => {
   });
 });
 
-describe("POST /deliveries/:messageId/ack", () => {
+describe("webhook signature", () => {
+  const body = JSON.stringify({ messageId: "m1", confirmationCode: code, reservationId: "R123" });
+
+  // no_ack, so the device does not try to call a booking server that is not there.
+  function setup() {
+    const guest = buildGuestSim({ serverUrl: "http://unused.invalid", secret: "right-secret", mode: "no_ack" });
+    const deliver = (payload: string, signature?: string) =>
+      guest.inject({
+        method: "POST",
+        url: "/webhook",
+        headers: { "content-type": "application/json", ...(signature && { "x-signature": signature }) },
+        payload,
+      });
+    const inbox = async () => (await guest.inject({ method: "GET", url: "/inbox" })).json();
+    return { deliver, inbox };
+  }
+
+  it("lets the guest device accept a message signed with the shared secret", async () => {
+    const { deliver, inbox } = setup();
+
+    expect((await deliver(body, sign(body, "right-secret"))).statusCode).toBe(200);
+    expect(await inbox()).toHaveLength(1);
+  });
+
+  it("makes the guest device refuse a message that is unsigned, forged or changed", async () => {
+    const { deliver, inbox } = setup();
+    const changed = body.replace(code, "zzzzz");
+
+    expect((await deliver(body)).statusCode).toBe(401);
+    expect((await deliver(body, sign(body, "wrong-secret"))).statusCode).toBe(401);
+    expect((await deliver(changed, sign(body, "right-secret"))).statusCode).toBe(401);
+    expect(await inbox()).toEqual([]);
+  });
+});
+
+describe("deliveries by messageId", () => {
   async function setup() {
     const store = createMemoryStore();
     const app = await buildApp({ config, store, generateCode: () => code });
     await app.inject({ method: "POST", url: "/bookings", payload: ana });
     const messageId = (await store.getByCode(code))!.delivery.messageId;
     const ack = (id: string) => app.inject({ method: "POST", url: `/deliveries/${id}/ack` });
-    return { store, messageId, ack };
+    const status = (id: string) => app.inject({ method: "GET", url: `/deliveries/${id}` });
+    return { store, messageId, ack, status };
   }
+
+  it("shows where a delivery stands, without the confirmation code", async () => {
+    const { messageId, ack, status } = await setup();
+
+    const before = await status(messageId);
+    await ack(messageId);
+    const after = await status(messageId);
+
+    expect(before.statusCode).toBe(200);
+    expect(before.json()).toEqual({
+      messageId,
+      reservationId: "R123",
+      status: "pending",
+      attempts: 0,
+      lastError: null,
+      createdAt: expect.any(String),
+      deliveredAt: null,
+    });
+    expect(after.json()).toMatchObject({ status: "delivered", deliveredAt: expect.any(String) });
+    expect(before.body + after.body).not.toContain(code);
+  });
+
+  it("returns 404 for the status of a messageId that does not exist", async () => {
+    const { status } = await setup();
+
+    expect((await status("00000000-0000-4000-8000-000000000000")).statusCode).toBe(404);
+  });
 
   it("marks the delivery as delivered, and can be repeated", async () => {
     const { store, messageId, ack } = await setup();

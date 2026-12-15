@@ -39,6 +39,7 @@ export interface BookingStore {
   // that is already there, so the caller needs no second read.
   createBooking(booking: Booking, delivery: Delivery): Promise<CreateResult>;
   getByCode(code: string): Promise<BookingRecord | undefined>;
+  getDelivery(messageId: string): Promise<Delivery | undefined>;
 
   // Marks every pending delivery that is due as in_flight with this lease, and returns them.
   claimDueDeliveries(now: number, leaseUntil: number): Promise<Delivery[]>;

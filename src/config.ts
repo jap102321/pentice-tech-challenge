@@ -1,3 +1,5 @@
+import { DEV_WEBHOOK_SECRET } from "./delivery/signature";
+
 export interface Config {
   port: number;
   store: "file" | "memory";
@@ -5,6 +7,7 @@ export interface Config {
   rateLimitMax: number; // GET /:code requests per minute, per IP
   maskGuestContact: boolean;
   guestWebhookUrl: string;
+  webhookSecret: string; // signs every webhook, the guest device has the same one
   workerIntervalMs: number;
   // How long a sent message waits for its ack (the lease). Also the timeout of the webhook request.
   ackTimeoutMs: number;
@@ -24,6 +27,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     rateLimitMax: int(env, "RATE_LIMIT_MAX", 30),
     maskGuestContact: env.MASK_GUEST_CONTACT === "true",
     guestWebhookUrl: env.GUEST_WEBHOOK_URL ?? "http://localhost:4000/webhook",
+    webhookSecret: env.WEBHOOK_SECRET ?? DEV_WEBHOOK_SECRET,
     workerIntervalMs: int(env, "WORKER_INTERVAL_MS", 500),
     ackTimeoutMs: int(env, "ACK_TIMEOUT_MS", 5000),
     backoffBaseMs: int(env, "BACKOFF_BASE_MS", 1000),

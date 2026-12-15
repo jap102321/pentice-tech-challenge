@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
+import { DEV_WEBHOOK_SECRET, isSignedBy, SIGNATURE_HEADER } from "../delivery/signature";
 
 export const MODES = ["online", "offline", "no_ack", "lose_first_ack", "slow"] as const;
 export type Mode = (typeof MODES)[number];
@@ -22,6 +23,7 @@ const messageSchema = {
 
 export interface GuestSimOptions {
   serverUrl: string; // where the acks go
+  secret: string; // shared with the booking server, to check webhook signatures
   mode?: Mode;
   slowMs?: number;
   logger?: boolean;
@@ -29,11 +31,20 @@ export interface GuestSimOptions {
 
 // A fake guest device. It gets confirmations on POST /webhook and acks them to
 // the booking server. GET /inbox is what the guest really saw.
-export function buildGuestSim({ serverUrl, slowMs = 6000, logger = false, ...options }: GuestSimOptions) {
+export function buildGuestSim({ serverUrl, secret, slowMs = 6000, logger = false, ...options }: GuestSimOptions) {
   let mode = options.mode ?? "online";
   const seen = new Set<string>();
   const inbox: Message[] = [];
   const app = Fastify({ logger });
+
+  // Keep the raw body next to the parsed one: a signature covers the exact
+  // bytes that were sent, not a re-serialized copy of them.
+  const rawBodies = new WeakMap<FastifyRequest, string>();
+  const parseJson = app.getDefaultJsonParser("error", "error");
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
+    rawBodies.set(request, body as string);
+    parseJson(request, body as string, done);
+  });
 
   async function ack(messageId: string) {
     try {
@@ -48,6 +59,10 @@ export function buildGuestSim({ serverUrl, slowMs = 6000, logger = false, ...opt
 
   app.post<{ Body: Message }>("/webhook", { schema: { body: messageSchema } }, async (request, reply) => {
     if (mode === "offline") return reply.code(503).send({ error: "guest device is offline" });
+    // Only the booking server knows the secret. Anything else is not shown to the guest.
+    if (!isSignedBy(secret, rawBodies.get(request) ?? "", request.headers[SIGNATURE_HEADER])) {
+      return reply.code(401).send({ error: "bad signature" });
+    }
     if (mode === "slow") await sleep(slowMs);
 
     const message = request.body;
@@ -87,6 +102,7 @@ if (import.meta.main) {
 
   const guest = buildGuestSim({
     serverUrl: process.env.SERVER_URL ?? "http://localhost:3000",
+    secret: process.env.WEBHOOK_SECRET ?? DEV_WEBHOOK_SECRET,
     mode,
     slowMs: Number(process.env.GUEST_SLOW_MS ?? 6000),
     logger: true,

@@ -13,7 +13,7 @@ const app = await buildApp({ config, store, logger: true });
 const worker = startDeliveryWorker({
   config,
   store,
-  send: createWebhookChannel(config.guestWebhookUrl, config.ackTimeoutMs),
+  send: createWebhookChannel(config.guestWebhookUrl, config.ackTimeoutMs, config.webhookSecret),
   log: app.log,
 });
 app.addHook("onClose", () => worker.stop());

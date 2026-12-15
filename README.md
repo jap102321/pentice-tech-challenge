@@ -18,8 +18,9 @@ Try it by hand, with `guest` and `dev` running in two terminals:
 
 ```
 curl -X POST localhost:3000/bookings -H "content-type: application/json" -d '{"reservationId":"R123","guest":"ana@example.com"}'
-curl localhost:4000/inbox     # what the guest received, with the code
-curl localhost:3000/<code>    # booking details for that code
+curl localhost:4000/inbox                    # what the guest received, with the code
+curl localhost:3000/<code>                   # booking details for that code
+curl localhost:3000/deliveries/<messageId>   # where the delivery stands (the messageId is in the inbox)
 ```
 
 The fake guest device can misbehave. Set the mode when it starts (`GUEST_MODE=offline npm run guest`) or while it runs:
@@ -46,6 +47,7 @@ Config is read from environment variables. For the booking API:
 | `RATE_LIMIT_MAX` | `30` | GET /:code requests allowed per minute, per IP |
 | `MASK_GUEST_CONTACT` | `false` | `true` returns the guest contact masked (`a***@example.com`) |
 | `GUEST_WEBHOOK_URL` | `http://localhost:4000/webhook` | Where confirmations are sent |
+| `WEBHOOK_SECRET` | `dev-only-secret` | Signs every webhook (HMAC-SHA256). The guest device needs the same value |
 | `WORKER_INTERVAL_MS` | `500` | How often the delivery worker looks for work |
 | `ACK_TIMEOUT_MS` | `5000` | How long a sent message waits for its ack before it is retried |
 | `BACKOFF_BASE_MS` | `1000` | First retry delay (it doubles on each attempt) |
@@ -58,6 +60,7 @@ For the fake guest device:
 | `GUEST_PORT` | `4000` | Port of the guest device |
 | `GUEST_MODE` | `online` | One of the modes above |
 | `SERVER_URL` | `http://localhost:3000` | Where the device sends its acks |
+| `WEBHOOK_SECRET` | `dev-only-secret` | Must match the booking API. A webhook with a bad signature gets 401 |
 | `GUEST_SLOW_MS` | `6000` | How long the device waits in `slow` mode |
 
 ## ASSUMPTIONS
@@ -88,6 +91,7 @@ I asked the team about duplicate POSTs, delivery semantics, GET /:code exposure 
 - **Changing or cancelling a booking.** Not in the brief. A different payload for the same reservation returns 409.
 - **Cleaning up old bookings.** Data grows forever and codes are never reused. Fine for a demo, not for years of traffic.
 - **Checking that the guest contact is a real address.** It is stored as given. A real channel would validate it.
+- **A timestamp in the webhook signature.** A captured webhook could be sent again later. The device would ack it but not show it, because it drops repeated message ids.
 - **Rate limiting behind a proxy.** The limit uses the caller's socket IP and is kept in memory. Behind a load balancer it needs `trustProxy` and a shared counter.
 
 ## AI LOG

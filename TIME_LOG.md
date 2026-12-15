@@ -14,3 +14,6 @@
 - 2026-12-14 19:22 -0500 | PHASE_END | Phase 3 ready for review: FileStore, failure tests on a fake clock (offline then online, lost ack, restart), 38 tests passing
 - 2026-12-14 19:22 -0500 | AGENT_END | Phase 3 done, waiting for Juan's review
 - 2026-12-14 19:25 -0500 | APPROVED | Phase 3 approved
+- 2026-12-14 19:28 -0500 | PHASE_START | Phase 4: extras (HMAC signature on the webhook, GET /deliveries/:messageId, npm run demo)
+- 2026-12-14 19:31 -0500 | PHASE_END | Phase 4 ready for review: HMAC signature on the webhook, GET /deliveries/:messageId, npm run demo, 42 tests passing
+- 2026-12-14 19:38 -0500 | APPROVED | Phase 4 approved
