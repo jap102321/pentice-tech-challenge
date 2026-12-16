@@ -30,6 +30,17 @@ describe("config", () => {
     expect(() => loadConfig({ [name]: value })).toThrow(name);
   });
 
+  it("has one URL per channel", () => {
+    expect(loadConfig({})).toMatchObject({
+      guestSmsUrl: "http://localhost:4000/sms",
+      guestEmailUrl: "http://localhost:4000/email",
+    });
+    expect(loadConfig({ GUEST_SMS_URL: "http://a/1", GUEST_EMAIL_URL: "http://b/2" })).toMatchObject({
+      guestSmsUrl: "http://a/1",
+      guestEmailUrl: "http://b/2",
+    });
+  });
+
   it("refuses a backoff base above the default cap", () => {
     expect(() => loadConfig({ BACKOFF_BASE_MS: "70000" })).toThrow("BACKOFF_CAP_MS");
   });

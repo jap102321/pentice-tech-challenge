@@ -2,7 +2,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import type { Config } from "./config";
 import { CODE_RULE, generateCode, parseCode } from "./domain/code";
-import { CONTACT_RULE, type Contact, maskContact, parseContact, sameContact } from "./domain/contact";
+import { CHANNELS, CONTACT_RULE, type Contact, maskContact, parseContact, sameContact } from "./domain/contact";
 import { type Booking, type BookingStore, pendingDelivery } from "./store/BookingStore";
 
 const MAX_CODE_ATTEMPTS = 10;
@@ -15,7 +15,7 @@ const contactSchema = {
   required: ["channel", "address"],
   additionalProperties: false,
   properties: {
-    channel: { enum: ["sms", "email"] },
+    channel: { enum: CHANNELS },
     address: { type: "string", maxLength: MAX_ADDRESS_LENGTH },
   },
 } as const;
@@ -85,6 +85,20 @@ export async function buildApp(deps: AppDeps) {
         // The code is taken: try another one.
       }
       throw httpError(500, "Could not generate a free confirmation code");
+    },
+  );
+
+  // Saves the new contact and sends nothing: the worker finds the delivery due on its next tick.
+  app.put<{ Params: { reservationId: string }; Body: Contact }>(
+    "/bookings/:reservationId/contact",
+    { schema: { body: contactSchema } },
+    async (request) => {
+      const { reservationId } = request.params;
+      const contact = parseContact(request.body);
+      if (!contact) throw httpError(400, CONTACT_RULE);
+      const delivery = await store.changeContact(reservationId, contact, now());
+      if (!delivery) throw httpError(404, "No booking with this reservationId");
+      return { reservationId, status: delivery.status, contactVersion: delivery.contactVersion };
     },
   );
 

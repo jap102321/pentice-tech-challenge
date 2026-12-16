@@ -1,4 +1,5 @@
-export type Channel = "sms" | "email";
+export const CHANNELS = ["sms", "email"] as const;
+export type Channel = (typeof CHANNELS)[number];
 
 export interface Contact {
   readonly channel: Channel;
