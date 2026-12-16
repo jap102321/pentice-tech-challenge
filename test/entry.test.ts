@@ -66,11 +66,13 @@ describe("npm run dev", () => {
     const secret = "not-the-default";
     const guest = buildGuestSim({ serverUrl: api, secret, mode: "offline" });
     onTestFinished(() => guest.close());
+    const device = await guest.listen({ port: 0, host: "127.0.0.1" });
     const env = {
       PORT: port,
       STORE: "file",
       STORE_FILE: await tempStoreFile(),
-      GUEST_WEBHOOK_URL: `${await guest.listen({ port: 0, host: "127.0.0.1" })}/webhook`,
+      GUEST_SMS_URL: `${device}/sms`,
+      GUEST_EMAIL_URL: `${device}/email`,
       WEBHOOK_SECRET: secret,
       WORKER_INTERVAL_MS: "20",
       ACK_TIMEOUT_MS: "1000",

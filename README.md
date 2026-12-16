@@ -1,6 +1,6 @@
 # Booking confirmation service
 
-A small service that confirms bookings and delivers the confirmation code to the guest. The guest channel is simulated with a webhook to a fake guest device. The server keeps retrying until the device acks the message.
+A small service that confirms bookings and delivers the confirmation code to the guest, by SMS or by email. Both channels are simulated with webhooks to a fake guest device. The server keeps retrying until the device acks the message.
 
 ## HOW TO RUN
 
@@ -11,7 +11,7 @@ npm install
 npm run guest   # fake guest device, port 4000
 npm run dev     # booking API, port 3000
 npm test        # all tests
-npm run demo    # both servers with a flaky guest, with clear logs
+npm run demo    # both servers with a flaky guest and a contact change, with clear logs
 ```
 
 On Windows, run the tests from a path that starts with `C:\`, not `c:\`. With the lowercase letter Vitest fails to load every test file.
@@ -19,10 +19,16 @@ On Windows, run the tests from a path that starts with `C:\`, not `c:\`. With th
 Try it by hand, with `guest` and `dev` running in two terminals:
 
 ```
-curl -X POST localhost:3000/bookings -H "content-type: application/json" -d '{"reservationId":"R123","guest":"ana@example.com"}'
+curl -X POST localhost:3000/bookings -H "content-type: application/json" -d '{"reservationId":"R123","guest":{"channel":"email","address":"ana@example.com"}}'
 curl localhost:4000/inbox                    # what the guest received, with the code
 curl localhost:3000/<code>                   # booking details for that code
 curl localhost:3000/deliveries/<messageId>   # where the delivery stands (the messageId is in the inbox)
+```
+
+To see a contact change, set the fake device to `offline` (see below) before the POST, change the contact, and set it back to `online`:
+
+```
+curl -X PUT localhost:3000/bookings/R123/contact -H "content-type: application/json" -d '{"channel":"sms","address":"+573001234567"}'
 ```
 
 Bookings are saved in `data/bookings.json` and survive a restart. Until you delete the `data` folder, the same POST returns 200 instead of 202, because the booking already exists.
@@ -31,12 +37,14 @@ The routes:
 
 | Server | Route | What it does |
 | --- | --- | --- |
-| Booking API | `POST /bookings` | Takes a booking. 202 when it is new, 200 when it is repeated, 409 when the reservation exists with another guest, 400 for a missing, wrong or unknown field. The status is coarse: `pending_delivery` or `delivered` |
+| Booking API | `POST /bookings` | Takes a booking. 202 when it is new, 200 when it is repeated, 409 when the reservation exists with another contact, 400 for a missing, wrong or unknown field. `guest` is `{ channel, address }`, or a plain string (the old form). The status is coarse: `pending_delivery` or `delivered` |
+| Booking API | `PUT /bookings/:reservationId/contact` | Changes the guest contact. The body is `{ channel, address }`. Returns `{ reservationId, status, contactVersion }` with the detailed status. 404 for an unknown reservation, 400 for a bad contact |
 | Booking API | `GET /:code` | Booking details and delivery status for a code. The status is the detailed one: `pending`, `in_flight` or `delivered`. Rate limited |
-| Booking API | `POST /deliveries/:messageId/ack` | The guest device says it has the message |
+| Booking API | `POST /deliveries/:messageId/ack` | The guest device says it has the message. The body is `{ contactVersion }`, as it came in the message. An ack for an older contact gets 200 with `ignored: true` and changes nothing |
 | Booking API | `GET /deliveries/:messageId` | Where a delivery stands: the detailed status, attempts, last error |
-| Guest device | `POST /webhook` | Receives a signed confirmation |
-| Guest device | `GET /inbox` | What the guest saw |
+| Guest device | `POST /sms` | Receives a signed confirmation by SMS |
+| Guest device | `POST /email` | Receives a signed confirmation by email |
+| Guest device | `GET /inbox` | What the guest saw, with the channel and the address of each message |
 | Guest device | `POST /admin/mode` | Changes how the device behaves |
 
 The fake guest device can misbehave. Set the mode when it starts (`GUEST_MODE=offline npm run guest`) or while it runs:
@@ -61,8 +69,9 @@ Config is read from environment variables. For the booking API:
 | `STORE` | `file` | `file` keeps bookings across restarts, `memory` forgets them |
 | `STORE_FILE` | `data/bookings.json` | Where the file store saves its data |
 | `RATE_LIMIT_MAX` | `30` | GET /:code requests allowed per minute, per IP |
-| `MASK_GUEST_CONTACT` | `false` | `true` returns the guest contact masked (`a***@example.com`) |
-| `GUEST_WEBHOOK_URL` | `http://localhost:4000/webhook` | Where confirmations are sent |
+| `MASK_GUEST_CONTACT` | `false` | `true` returns the guest contact masked (`a***@example.com`, `+57***67`) |
+| `GUEST_SMS_URL` | `http://localhost:4000/sms` | Where confirmations by SMS are sent |
+| `GUEST_EMAIL_URL` | `http://localhost:4000/email` | Where confirmations by email are sent |
 | `WEBHOOK_SECRET` | `dev-only-secret` | Signs every webhook (HMAC-SHA256). The guest device needs the same value |
 | `WORKER_INTERVAL_MS` | `500` | How often the delivery worker looks for work |
 | `ACK_TIMEOUT_MS` | `5000` | How long a sent message waits for its ack before it is retried |
@@ -84,14 +93,19 @@ For the fake guest device:
 I asked the team about duplicate POSTs, delivery semantics, GET /:code exposure and retry limits. These are the defaults I used.
 
 - **Codes.** 5 characters from `a-z0-9`, made with `crypto.randomInt` (about 60 million combinations). Lookups ignore case. If a code is already taken we generate a new one, up to 10 times, then return 500. I read "letters and numbers" as the allowed characters, so a code can be only letters (about 20% are). Trade-off: short codes are easy to type but can be guessed, so GET /:code needs a rate limit.
-- **One guest device.** The fake device stands in for every guest: all confirmations go to `GUEST_WEBHOOK_URL`. The guest contact is saved and returned, but it does not choose where the message goes. A real channel would use it as the address. Trade-off: simple to run, but routing to the right guest is not shown.
-- **Store.** One `BookingStore` interface with async methods and two implementations: memory and a JSON file. All writes go through one async mutex, so "check, then write" is atomic. The server uses the file store by default. The 202 is safe against a process crash, but a power cut can lose the last write, because the folder entry is not flushed. Trade-off: the whole file is written again on every change, which is safe (temp file, then rename) but only good for small volumes.
-- **Duplicate POSTs.** POST /bookings is idempotent by `reservationId`. Same payload returns 200 with the current status and no new code. A different guest returns 409. A new booking returns 202. A booking is only `reservationId` and `guest`, and any other field gets 400, so nothing is lost in silence. The code is never in the response. `reservationId` is compared exactly, so `R123` and `r123` are two reservations, and a blank or space-padded one gets 400. Trade-off: clients can retry safely, but a booking can't be changed by posting it again.
+- **Guest contact.** A contact is `{ channel, address }`. An email is text, one `@`, text, with no white space, and it is saved in lowercase. An SMS number is in E.164 form, like `+573001234567`. Anything else gets 400. The old form, a plain string, still works: with an `@` it is an email, without it an SMS number. Trade-off: only the shape is checked, so a typo in a valid address is found only when the guest asks.
+- **One guest device.** The fake device stands in for every guest. The channel chooses the URL (`GUEST_SMS_URL` or `GUEST_EMAIL_URL`), and the address travels in the message as `to`. A real channel would use it to route the message. Trade-off: simple to run, but routing to the right phone or mailbox is not shown.
+- **Store.** One `BookingStore` interface with async methods and two implementations: memory and a JSON file. All writes go through one async mutex, so "check, then write" is atomic. The server uses the file store by default. The 202 is safe against a process crash, but a power cut can lose the last write, because the folder entry is not flushed. Files from before contacts had a channel still load: the string guest becomes a contact by the rule above. An old address that today's checks refuse is kept as it is, so one bad contact can't stop the server. Trade-off: the whole file is written again on every change, which is safe (temp file, then rename) but only good for small volumes.
+- **Duplicate POSTs.** POST /bookings is idempotent by `reservationId`. Same payload returns 200 with the current status and no new code. A different contact returns 409. A new booking returns 202. A booking is only `reservationId` and `guest`, and any other field gets 400, so nothing is lost in silence. The code is never in the response. `reservationId` is compared exactly, so `R123` and `r123` are two reservations, and a blank or space-padded one gets 400. Trade-off: clients can retry safely, but a booking can't be changed by posting it again. After a contact change, a client that repeats its first POST gets 409, because the contact in it is now the different one.
 - **Outbox.** The booking and its delivery record are saved in the same atomic write, and the POST handler never sends anything itself. Trade-off: the first send waits for the next worker tick (up to 500 ms), but a crash can't leave a booking without a delivery.
-- **Delivery record.** Each message has its own record with status, attempts, next attempt time, lease, last error and timestamps. Trade-off: more state to keep correct, but every delivery can be inspected and survives a restart.
-- **Delivery worker.** Runs every 500 ms. It marks a message "in flight" with a lease before sending, so the same message is never sent twice at the same time. Each tick takes up to 50 messages, the ones that waited longest first, so a big backlog can't block the store. A 2xx from the device only means the request arrived, it is not an ack. If the send fails, or no ack comes before the lease ends (5 s), the message goes back to pending and is retried forever with exponential backoff and full jitter (base 1 s, cap 60 s). The request to the guest is cut off when its lease ends. Times come from the system clock, so if the clock is set back, retries wait that much longer. Trade-off: a guest that never acks is retried forever, every 35 s on average (the delay is random up to 60 s, plus the 5 s lease), and one process sends at most about 100 messages per second.
-- **Ack.** The device calls POST /deliveries/:messageId/ack. It is idempotent and a late ack still counts. Trade-off: there is no auth on the ack, the only protection is that the message id is a random UUID that can't be guessed.
+- **Delivery record.** Each message has its own record with status, attempts, next attempt time, lease, last error, timestamps, and the contact it goes to with its version. Trade-off: more state to keep correct, but every delivery can be inspected and survives a restart.
+- **Delivery worker.** Runs every 500 ms. It marks a message "in flight" with a lease before sending, so the same message is never sent twice at the same time. Each tick takes up to 50 messages, the ones that waited longest first, so a big backlog can't block the store. A 2xx from the device only means the request arrived, it is not an ack. If the send fails, or no ack comes before the lease ends (5 s), the message goes back to pending and is retried forever with exponential backoff and full jitter (base 1 s, cap 60 s). The request to the guest is cut off when its lease ends, or when the message is sent to a new contact. Times come from the system clock, so if the clock is set back, retries wait that much longer. Trade-off: a guest that never acks is retried forever, every 35 s on average (the delay is random up to 60 s, plus the 5 s lease), and one process sends at most about 100 messages per second.
+- **Ack.** The device calls POST /deliveries/:messageId/ack. It is idempotent, and a late ack still counts if it is for the current contact. Trade-off: there is no auth on the ack, the only protection is that the message id is a random UUID that can't be guessed.
 - **Never deliver twice.** Exactly-once delivery is not possible over a network. The server delivers at least once and the guest device drops duplicates by message id. Trade-off: the guarantee depends on the device remembering the ids it has seen. The fake device keeps them in memory, so if it restarts before its ack arrives it shows the message again. A real one would save them.
+- **Contact change.** PUT /bookings/:reservationId/contact is the only way to change a contact. It changes the booking and its delivery in one write, and the worker sends to the new contact on its next tick, with short retry delays again. There is still one delivery with one message id for its whole life, because the guest drops repeats by that id. Each change adds 1 to the contact version, and an ack counts only with the current one. The same contact again changes nothing. After the delivery is acked, only the booking changes and nothing is sent. No send to the old contact can start after the change is saved. Trade-offs:
+  - A message the old contact already received can't be taken back. If the old contact got it but had not acked when the contact changed, the new contact gets it too. The repeat is dropped only where one device sees both channels.
+  - An ack from the old contact after a change is ignored. The old contact may be wrong or belong to someone else, and its ack would stop the delivery to the real guest. The cost: in the case above, the guest can get the code on both contacts.
+  - A request still open to the old contact is aborted on the next worker tick (up to 500 ms), not at once. With more than 50 messages due it can take longer, but never past its lease (5 s).
 - **GET /:code.** Checks the format (400), then returns the booking with its delivery status (200) or 404. Only this route is rate limited (30 requests per minute per IP by default). `MASK_GUEST_CONTACT=true` hides most of the guest contact. The limit uses a fixed one-minute window, so up to twice the limit can land in a few seconds across a window edge, but the average stays at the limit. Trade-off: anyone who has the code can read the booking, and the rate limit slows down guessing but does not stop an attacker with many IPs.
 - **Single instance.** One server process, and the mutex lives inside it. The lease fields are kept so moving to a shared store and many instances is easy later. Nothing stops a second process on the same file, and it would lose the other one's writes. Trade-off: no horizontal scaling and no failover today.
 - **Injected clock and config.** Intervals, timeouts, URLs, the rate limit and the clock are passed in. Trade-off: a little more wiring, but tests use fake timers and short timeouts, so they are fast and repeatable.
@@ -100,16 +114,18 @@ I asked the team about duplicate POSTs, delivery semantics, GET /:code exposure 
 
 - **Multi-instance coordination.** Needs a shared store with atomic leases. One process is enough for this scope.
 - **A lock file against a second process.** Only one server should use a store file, but nothing checks it.
-- **A version number in the store file.** There is only one format so far. A new format would need it to read old files.
+- **A version number in the store file.** The files from before contacts had a channel are told apart by their missing fields. The next change of format should add a version.
 - **Max age, alert or dead-letter for deliveries that never get acked.** The brief says to keep retrying until acked. In production I would alert after some hours.
-- **Auth on the API.** Not in the brief, and it depends on who the callers are.
-- **A real channel (email or push).** The brief says to simulate it and never call a real service.
+- **Auth on the API.** Not in the brief, and it depends on who the callers are. It matters more with the contact change: anyone who can call the PUT and knows a `reservationId` can have the code sent to their own contact, until it is acked. Add it before real use.
+- **A real channel (SMS or email).** The brief says to simulate it and never call a real service.
 - **Excluding confusing characters (0/o, 1/l) from codes.** It makes the code space smaller. It is a one-line change to the alphabet.
 - **Metrics and tracing.** Structured logs are enough at this size.
 - **UI.** The brief only asks for an API.
-- **Changing or cancelling a booking.** Not in the brief. A different payload for the same reservation returns 409.
+- **Cancelling a booking, or changing more than its contact.** Not in the brief.
+- **Telling the old contact about a change.** It gets no more messages, but nothing says why. A real service would warn it, in case the guest did not ask for the change.
+- **Sending the code again after it was acked.** A contact change after the ack sends nothing, because the guest already has the code.
 - **Cleaning up old bookings.** Data grows forever and codes are never reused. Fine for a demo, not for years of traffic.
-- **Checking that the guest contact is a real address.** It is stored as given. A real channel would validate it.
+- **Checking that the guest contact is a real address.** Only its shape is checked. A real channel would report a dead number or mailbox.
 - **A timestamp in the webhook signature.** A captured webhook could be sent again later. The device would ack it but not show it, because it drops repeated message ids.
 - **Rate limiting behind a proxy.** The limit uses the caller's socket IP and is kept in memory. Behind a load balancer it needs `trustProxy` and a shared counter.
 

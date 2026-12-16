@@ -1,4 +1,5 @@
-import type { BookingRecord, BookingStore, Delivery } from "./BookingStore";
+import { sameContact } from "../domain/contact";
+import type { Booking, BookingRecord, BookingStore, Delivery } from "./BookingStore";
 import { createMutex } from "./mutex";
 
 export interface MemoryStoreOptions {
@@ -40,11 +41,11 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
       return result;
     });
 
-  // The only way to change a stored delivery, so every change can be undone.
-  function update(undos: Undo[], delivery: Delivery, changes: Partial<Delivery>) {
-    const before = { ...delivery };
-    undos.push(() => Object.assign(delivery, before));
-    Object.assign(delivery, changes);
+  // The only way to change what is stored, so every change can be undone.
+  function update<T extends Booking | Delivery>(undos: Undo[], stored: T, changes: Partial<T>) {
+    const before = { ...stored };
+    undos.push(() => Object.assign(stored, before));
+    Object.assign(stored, changes);
   }
 
   // Limit: walks every delivery on each tick, delivered ones too. Keep a list of open ones if the volume grows.
@@ -64,6 +65,30 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
           deliveries.delete(delivery.messageId);
         });
         return { ok: true };
+      }),
+
+    changeContact: (reservationId, contact, now) =>
+      write((undos) => {
+        const record = byReservationId.get(reservationId);
+        if (!record) return undefined;
+        const { booking, delivery } = record;
+        if (!sameContact(booking.guest, contact)) {
+          update(undos, booking, { guest: contact });
+          // Once delivered, the guest has the code: nothing to send again.
+          if (delivery.status !== "delivered") {
+            update(undos, delivery, {
+              contact,
+              contactVersion: delivery.contactVersion + 1,
+              status: "pending",
+              nextAttemptAt: now,
+              leaseUntil: null,
+              // attempts is not reset: retryLater needs it to drop a late report from the old contact.
+              attemptsAtContactChange: delivery.attempts,
+              lastError: "contact changed",
+            });
+          }
+        }
+        return structuredClone(delivery);
       }),
 
     // Reads take no lock, so they can see a change just before it is saved or undone.
@@ -86,20 +111,22 @@ export function createMemoryStore({ records = [], persist }: MemoryStoreOptions 
     retryLater: (messageId, attempts, nextAttemptAt, error) =>
       write((undos) => {
         const delivery = deliveries.get(messageId);
-        // A late report must not undo an ack or a newer attempt.
+        // A late report must not undo an ack, a contact change or a newer attempt.
         if (!delivery || delivery.status !== "in_flight" || delivery.attempts !== attempts) return;
         update(undos, delivery, { status: "pending", nextAttemptAt, leaseUntil: null, lastError: error });
       }),
 
-    ackDelivery: (messageId, now) =>
+    ackDelivery: (messageId, contactVersion, now) =>
       write((undos) => {
         const delivery = deliveries.get(messageId);
-        if (!delivery) return false;
+        if (!delivery) return undefined;
+        // The old contact may belong to someone else, so its ack must not stop the delivery to the new one.
+        if (contactVersion !== delivery.contactVersion) return { status: delivery.status, ignored: true };
         // A late ack still counts, and a repeated one changes nothing.
         if (delivery.status !== "delivered") {
           update(undos, delivery, { status: "delivered", deliveredAt: now, leaseUntil: null });
         }
-        return true;
+        return { status: delivery.status, ignored: false };
       }),
   };
 }

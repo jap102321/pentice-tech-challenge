@@ -9,6 +9,8 @@ import { tempStoreFile } from "./tempStoreFile";
 
 const ana = { reservationId: "R123", guest: "ana@example.com" };
 const bob = { reservationId: "R456", guest: "bob@example.com" };
+const email = (address: string) => ({ channel: "email", address });
+const sms = (address: string) => ({ channel: "sms", address });
 
 // `codes` records every generated code, because a POST response never contains it.
 async function setup(options: { config?: Partial<Config>; nextCode?: () => string; store?: BookingStore } = {}) {
@@ -27,12 +29,14 @@ async function setup(options: { config?: Partial<Config>; nextCode?: () => strin
   });
   const post = (payload: object) => app.inject({ method: "POST", url: "/bookings", payload });
   const get = (code: string) => app.inject({ method: "GET", url: `/${code}` });
+  const putContact = (reservationId: string, payload: object) =>
+    app.inject({ method: "PUT", url: `/bookings/${encodeURIComponent(reservationId)}/contact`, payload });
   // The bookings that were really saved, found through the generated codes.
   const saved = async () => {
     const records = await Promise.all([...new Set(codes)].map((code) => store.getByCode(code)));
     return records.flatMap((record) => (record ? [record.booking] : []));
   };
-  return { app, codes, post, get, saved };
+  return { app, codes, post, get, putContact, saved };
 }
 
 describe("POST /bookings", () => {
@@ -115,7 +119,40 @@ describe("POST /bookings", () => {
     const response = await post({ ...ana, guest: "bob@example.com" });
 
     expect(response.statusCode).toBe(409);
-    expect((await saved()).map((b) => b.guest)).toEqual(["ana@example.com"]);
+    expect((await saved()).map((b) => b.guest)).toEqual([email("ana@example.com")]);
+  });
+
+  it.each([
+    ["an email", email("Ana@Example.com"), email("ana@example.com")],
+    ["an SMS number", sms("+573001234567"), sms("+573001234567")],
+    ["the old form with an @", "Ana@Example.com", email("ana@example.com")],
+    ["the old form without an @", "+573001234567", sms("+573001234567")],
+  ])("saves %s as a contact", async (_name, guest, contact) => {
+    const { post, saved } = await setup();
+
+    expect((await post({ ...ana, guest })).statusCode).toBe(202);
+    expect((await saved()).map((b) => b.guest)).toEqual([contact]);
+  });
+
+  it("takes the old and the new form of a contact as the same guest", async () => {
+    const { post } = await setup();
+
+    expect((await post(ana)).statusCode).toBe(202);
+    expect((await post({ ...ana, guest: email("ANA@example.com") })).statusCode).toBe(200);
+    expect((await post({ ...ana, guest: sms("+573001234567") })).statusCode).toBe(409);
+  });
+
+  it.each([
+    "", "ana", "@example.com", "ana@", "ana@home@example.com", "ana b@example.com", "ana@example.com\n",
+    "3001234567", "+0123456789", "+123456", "+1234567890123456", "+57 3001234567",
+    email("+573001234567"), sms("ana@example.com"),
+    { channel: "fax", address: "+573001234567" }, { channel: "sms" }, { address: "ana@example.com" },
+    { ...email("ana@example.com"), name: "Ana" }, sms(573001234567 as never), null,
+  ])("returns 400 for the guest %j, and saves nothing", async (guest) => {
+    const { post, saved } = await setup();
+
+    expect((await post({ ...ana, guest })).statusCode).toBe(400);
+    expect(await saved()).toEqual([]);
   });
 
   it("generates another code when the first one is taken", async () => {
@@ -182,6 +219,59 @@ describe("POST /bookings", () => {
   });
 });
 
+// Where the message goes after a change is tested in delivery.test.ts.
+describe("PUT /bookings/:reservationId/contact", () => {
+  it("changes the contact, and the same contact again changes nothing", async () => {
+    const { post, get, putContact } = await setup({ nextCode: () => "ab12z" });
+    await post(ana);
+
+    const changed = await putContact("R123", sms("+573001234567"));
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toEqual({ reservationId: "R123", status: "pending", contactVersion: 2 });
+    expect((await get("ab12z")).json().guest).toEqual(sms("+573001234567"));
+
+    const repeated = await putContact("R123", sms("+573001234567"));
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toEqual(changed.json());
+  });
+
+  it("is the only way to change a contact: a POST with another one is still a 409", async () => {
+    const { post, putContact } = await setup();
+    await post(ana);
+    await putContact("R123", email("New@Example.com"));
+
+    expect((await post(ana)).statusCode).toBe(409); // the old contact is the different one now
+    expect((await post({ ...ana, guest: "new@example.com" })).statusCode).toBe(200);
+  });
+
+  it("returns 404 for a reservation that does not exist", async () => {
+    const { putContact } = await setup();
+
+    expect((await putContact("R999", sms("+573001234567"))).statusCode).toBe(404);
+  });
+
+  it.each([
+    {}, { channel: "sms" }, { channel: "fax", address: "+573001234567" },
+    sms("3001234567"), sms("ana@example.com"), email("ana"), email("+573001234567"),
+    { ...email("bob@example.com"), name: "Bob" },
+  ])("returns 400 for the contact %j, and changes nothing", async (contact) => {
+    const { post, putContact, saved } = await setup();
+    await post(ana);
+
+    expect((await putContact("R123", contact)).statusCode).toBe(400);
+    expect((await saved()).map((b) => b.guest)).toEqual([email("ana@example.com")]);
+  });
+
+  it("finds every reservationId that POST accepts", async () => {
+    const { post, putContact } = await setup();
+
+    for (const reservationId of ["R 1/2?x=1#é%", "x".repeat(100), "é".repeat(100)]) {
+      expect((await post({ ...ana, reservationId })).statusCode).toBe(202);
+      expect((await putContact(reservationId, sms("+573001234567"))).json()).toMatchObject({ reservationId, contactVersion: 2 });
+    }
+  });
+});
+
 describe("GET /:code", () => {
   // No worker runs in this file, so the delivery saved with the booking stays pending.
   it("returns the booking and its delivery, ignoring the case of the code", async () => {
@@ -194,7 +284,7 @@ describe("GET /:code", () => {
     expect(response.json()).toEqual({
       code: "ab12z",
       reservationId: "R123",
-      guest: "ana@example.com",
+      guest: email("ana@example.com"),
       createdAt: "2026-01-01T10:00:00.000Z",
       delivery: { status: "pending", attempts: 0, deliveredAt: null },
     });
@@ -216,11 +306,14 @@ describe("GET /:code", () => {
     expect((await get("zzzzz")).statusCode).toBe(404);
   });
 
-  it("masks the guest contact when the config asks for it", async () => {
+  it.each([
+    [email("ana@example.com"), email("a***@example.com")],
+    [sms("+573001234567"), sms("+57***67")],
+  ])("masks the guest contact %j when the config asks for it", async (guest, masked) => {
     const { post, get } = await setup({ nextCode: () => "ab12z", config: { maskGuestContact: true } });
-    await post(ana);
+    await post({ ...ana, guest });
 
-    expect((await get("ab12z")).json().guest).toBe("a***@example.com");
+    expect((await get("ab12z")).json().guest).toEqual(masked);
   });
 
   it("returns 429 after the limit, and only on this route", async () => {

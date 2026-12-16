@@ -17,7 +17,10 @@ if (config.webhookSecret === DEV_WEBHOOK_SECRET) {
 const worker = startDeliveryWorker({
   config,
   store,
-  send: createWebhookChannel(config.guestWebhookUrl, config.webhookSecret),
+  channels: {
+    sms: createWebhookChannel(config.guestSmsUrl, config.webhookSecret),
+    email: createWebhookChannel(config.guestEmailUrl, config.webhookSecret),
+  },
   log: app.log,
 });
 app.addHook("onClose", () => worker.stop());

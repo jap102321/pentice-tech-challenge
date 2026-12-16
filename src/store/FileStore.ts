@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { toContact } from "../domain/contact";
 import type { BookingRecord, BookingStore } from "./BookingStore";
 import { createMemoryStore } from "./MemoryStore";
 
@@ -26,10 +27,18 @@ async function load(path: string): Promise<BookingRecord[]> {
   }
   const problem = findProblem(records);
   if (problem) throw new Error(`The store file ${path} is not valid: ${problem}`);
-  return records as BookingRecord[];
+  return (records as BookingRecord[]).map(upgrade);
 }
 
-// Checks the fields the store finds records by. One missing or repeated would silently lose a booking.
+// In older files the guest is a string and the delivery has no contact fields. Newer records come out the same.
+function upgrade({ booking, delivery }: BookingRecord): BookingRecord {
+  // Not parseContact: an old address that fails today's checks is kept, so one bad contact can't stop the server.
+  const guest = toContact(booking.guest);
+  const defaults = { contact: guest, contactVersion: 1, attemptsAtContactChange: 0 };
+  return { booking: { ...booking, guest }, delivery: { ...defaults, ...delivery } };
+}
+
+// Checks the guest, and the fields the store finds records by. One missing or repeated would silently lose a booking.
 function findProblem(records: unknown): string | undefined {
   if (!Array.isArray(records)) return "it must hold an array of records";
   const seen = new Set<string>();
@@ -44,6 +53,8 @@ function findProblem(records: unknown): string | undefined {
       if (seen.has(`${name} ${value}`)) return `record ${index} has the same ${name} as an earlier one`;
       seen.add(`${name} ${value}`);
     }
+    const { guest } = record.booking;
+    if (typeof guest !== "string" && typeof guest?.address !== "string") return `record ${index} has no booking.guest`;
   }
 }
 

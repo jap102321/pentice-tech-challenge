@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import Fastify, { type FastifyRequest } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { isSignedBy, SIGNATURE_HEADER } from "../delivery/signature";
 import type { GuestMessage } from "../delivery/webhookChannel";
+import { type Channel, CHANNELS } from "../domain/contact";
 
 export const MODES = ["online", "offline", "no_ack", "lose_first_ack", "slow"] as const;
 export type Mode = (typeof MODES)[number];
@@ -9,15 +10,18 @@ export type Mode = (typeof MODES)[number];
 export const DEFAULT_SLOW_MS = 6000;
 const ACK_REQUEST_TIMEOUT_MS = 5000;
 
-const messageSchema = {
+const messageSchema = (channel: Channel) => ({
   type: "object",
-  required: ["messageId", "confirmationCode", "reservationId"],
+  required: ["messageId", "confirmationCode", "reservationId", "channel", "to", "contactVersion"],
   properties: {
     messageId: { type: "string" },
     confirmationCode: { type: "string" },
     reservationId: { type: "string" },
+    channel: { const: channel }, // a message on the wrong route is a 400
+    to: { type: "string" },
+    contactVersion: { type: "integer" },
   },
-} as const;
+});
 
 export interface GuestSimOptions {
   serverUrl: string; // where the acks go
@@ -27,10 +31,10 @@ export interface GuestSimOptions {
   logger?: boolean;
 }
 
-// A fake guest device: takes confirmations on POST /webhook, acks them, and shows them on GET /inbox.
+// A fake guest device: takes confirmations on POST /sms and POST /email, acks them, and shows them on GET /inbox.
 export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, logger = false, ...options }: GuestSimOptions) {
   let mode = options.mode ?? "online";
-  const seen = new Set<string>();
+  const seen = new Set<string>(); // one for both channels: the guest is one person
   const inbox: GuestMessage[] = [];
   // After a cut-off request, fetch opens a spare silent connection. A normal close would wait for it.
   const app = Fastify({ logger, forceCloseConnections: true });
@@ -43,10 +47,15 @@ export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, log
     parseJson(request, body as string, done);
   });
 
-  async function ack(messageId: string) {
+  async function ack({ messageId, contactVersion }: GuestMessage) {
     try {
       const url = `${serverUrl}/deliveries/${encodeURIComponent(messageId)}/ack`;
-      const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(ACK_REQUEST_TIMEOUT_MS) });
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ contactVersion }),
+        signal: AbortSignal.timeout(ACK_REQUEST_TIMEOUT_MS),
+      });
       await response.body?.cancel();
     } catch (error) {
       // Nothing to repair: with no ack the server sends the message again, and we ack again.
@@ -54,7 +63,7 @@ export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, log
     }
   }
 
-  app.post<{ Body: GuestMessage }>("/webhook", { schema: { body: messageSchema } }, async (request, reply) => {
+  async function receive(request: FastifyRequest<{ Body: GuestMessage }>, reply: FastifyReply) {
     if (mode === "offline") return reply.code(503).send({ error: "guest device is offline" });
     // Only the booking server knows the secret.
     if (!isSignedBy(secret, rawBodies.get(request) ?? "", request.headers[SIGNATURE_HEADER])) {
@@ -72,9 +81,10 @@ export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, log
 
     const ackIsLost = mode === "no_ack" || (mode === "lose_first_ack" && !duplicate);
     // Not awaited: the ack is its own request, after this one is answered.
-    if (!ackIsLost) setImmediate(() => void ack(message.messageId));
+    if (!ackIsLost) setImmediate(() => void ack(message));
     return { received: true };
-  });
+  }
+  for (const channel of CHANNELS) app.post(`/${channel}`, { schema: { body: messageSchema(channel) } }, receive);
 
   app.post<{ Body: { mode: Mode } }>(
     "/admin/mode",

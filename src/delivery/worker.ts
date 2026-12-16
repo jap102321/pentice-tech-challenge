@@ -2,24 +2,33 @@ import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config";
 import type { BookingStore, Delivery } from "../store/BookingStore";
 import { backoffMs } from "./backoff";
-import type { SendToGuest } from "./webhookChannel";
+import type { GuestChannels } from "./webhookChannel";
 
 export interface WorkerDeps {
   config: Pick<Config, "workerIntervalMs" | "ackTimeoutMs" | "backoffBaseMs" | "backoffCapMs">;
   store: BookingStore;
-  send: SendToGuest;
+  channels: GuestChannels;
   now?: () => number;
   log?: Pick<FastifyBaseLogger, "info" | "error">;
 }
 
+interface OpenAttempt {
+  messageId: string;
+  controller: AbortController;
+  done: Promise<void>;
+}
+
 // Sends the pending deliveries and retries them until acked, also the ones an earlier process left in the store.
-export function startDeliveryWorker({ config, store, send, now = Date.now, log }: WorkerDeps) {
-  const sending = new Map<string, Promise<void>>(); // the attempts still running in this process, by messageId
+export function startDeliveryWorker({ config, store, channels, now = Date.now, log }: WorkerDeps) {
+  // The attempts still running in this process. By attempt, so an old one that ends can't remove a newer one.
+  const sending = new Map<string, OpenAttempt>();
+  const keyOf = ({ messageId, attempts }: Delivery) => `${messageId} ${attempts}`;
   let timer: NodeJS.Timeout | undefined;
   let ticking = Promise.resolve();
   let stopped = false;
 
-  const retryAt = (attempts: number) => now() + backoffMs(attempts, config.backoffBaseMs, config.backoffCapMs);
+  const retryAt = ({ attempts, attemptsAtContactChange }: Delivery) =>
+    now() + backoffMs(attempts - attemptsAtContactChange, config.backoffBaseMs, config.backoffCapMs);
 
   async function tick() {
     await retryExpired();
@@ -27,39 +36,48 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
   }
 
   async function retryExpired() {
-    for (const { messageId, attempts } of await store.listExpiredLeases(now())) {
+    for (const delivery of await store.listExpiredLeases(now())) {
+      const { messageId, attempts } = delivery;
       // Its request is still open and reports its own failure. A retry now could open a second one.
-      if (sending.has(messageId)) continue;
+      if (sending.has(keyOf(delivery))) continue;
       log?.info({ messageId, attempt: attempts }, "no ack, will retry");
-      await store.retryLater(messageId, attempts, retryAt(attempts), "no ack before the lease ended");
+      await store.retryLater(messageId, attempts, retryAt(delivery), "no ack before the lease ended");
     }
   }
 
   // Limit: one batch of up to 50 per tick, so about 100 sends per second with the default interval.
   async function sendDue() {
     const claimedAt = now(); // the lease starts here, so read the clock right before the claim
-    // Claimed before it is sent, so no other tick can pick it. Not awaited, so a slow guest does not hold the rest.
+    // Claimed before it is sent, so no other tick can pick it.
     for (const delivery of await store.claimDueDeliveries(claimedAt, claimedAt + config.ackTimeoutMs)) {
       const { messageId } = delivery;
-      const attempt = deliver(delivery)
+      // Only a contact change makes a delivery due while a request for it is open: that one goes to the old contact.
+      for (const open of sending.values()) {
+        if (open.messageId === messageId) open.controller.abort(new Error("the contact changed"));
+      }
+      const controller = new AbortController();
+      // Not awaited, so a slow guest does not hold the rest, and no contact change gets in between claim and send.
+      const done = deliver(delivery, controller.signal)
         .catch((error) => log?.error({ err: error, messageId }, "delivery attempt crashed"))
-        .finally(() => sending.delete(messageId));
-      sending.set(messageId, attempt);
+        .finally(() => sending.delete(keyOf(delivery)));
+      sending.set(keyOf(delivery), { messageId, controller, done });
     }
   }
 
-  async function deliver(delivery: Delivery) {
-    const { messageId, attempts, leaseUntil } = delivery;
-    log?.info({ messageId, attempt: attempts }, "sending confirmation");
+  async function deliver(delivery: Delivery, signal: AbortSignal) {
+    const { messageId, code, reservationId, contact, contactVersion, attempts, leaseUntil } = delivery;
+    const { channel, address: to } = contact;
+    log?.info({ messageId, attempt: attempts, channel }, "sending confirmation");
     try {
       // The lease is the only deadline: the request gets what is left of it.
       const timeLeft = Math.max(0, leaseUntil! - now());
-      await send({ messageId, confirmationCode: delivery.code, reservationId: delivery.reservationId }, timeLeft);
+      const message = { messageId, confirmationCode: code, reservationId, channel, to, contactVersion };
+      await channels[channel](message, timeLeft, signal);
       // A 2xx is not an ack: the delivery stays in_flight until the ack arrives or the lease ends.
     } catch (error) {
       const reason = reasonOf(error);
       log?.info({ messageId, attempt: attempts, reason }, "send failed, will retry");
-      await store.retryLater(messageId, attempts, retryAt(attempts), reason);
+      await store.retryLater(messageId, attempts, retryAt(delivery), reason);
     }
   }
 
@@ -81,7 +99,7 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
       stopped = true;
       clearTimeout(timer);
       await ticking;
-      await Promise.all(sending.values());
+      await Promise.all([...sending.values()].map((open) => open.done));
     },
   };
 }
