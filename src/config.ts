@@ -6,7 +6,8 @@ export interface Config {
   storeFile: string;
   rateLimitMax: number; // GET /:code requests per minute, per IP
   maskGuestContact: boolean;
-  guestWebhookUrl: string;
+  guestSmsUrl: string;
+  guestEmailUrl: string;
   webhookSecret: string; // the guest device needs the same one
   workerIntervalMs: number;
   ackTimeoutMs: number; // the lease: the only deadline of an attempt, from the claim to the ack
@@ -26,7 +27,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     storeFile: env.STORE_FILE ?? "data/bookings.json",
     rateLimitMax: readNumber(env, "RATE_LIMIT_MAX", 30, 1),
     maskGuestContact: env.MASK_GUEST_CONTACT === "true",
-    guestWebhookUrl: env.GUEST_WEBHOOK_URL ?? "http://localhost:4000/webhook",
+    guestSmsUrl: env.GUEST_SMS_URL ?? "http://localhost:4000/sms",
+    guestEmailUrl: env.GUEST_EMAIL_URL ?? "http://localhost:4000/email",
     webhookSecret: readSecret(env),
     workerIntervalMs: readNumber(env, "WORKER_INTERVAL_MS", 500, 10),
     ackTimeoutMs: readNumber(env, "ACK_TIMEOUT_MS", 5000, 100),

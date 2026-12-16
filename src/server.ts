@@ -9,7 +9,7 @@ import { createMemoryStore } from "./store/MemoryStore";
 const config = loadConfig();
 // The file store is the default, so a restart does not lose pending deliveries.
 const store = config.store === "file" ? await createFileStore(config.storeFile) : createMemoryStore();
-const app = await buildApp({ config, store, logger: true });
+const app = await buildApp({ config, store, logger: true, onContactChange: (delivery) => worker.cutOpen(delivery) });
 if (config.webhookSecret === DEV_WEBHOOK_SECRET) {
   app.log.warn("using the default dev webhook secret, set WEBHOOK_SECRET outside local runs");
 }
@@ -17,7 +17,10 @@ if (config.webhookSecret === DEV_WEBHOOK_SECRET) {
 const worker = startDeliveryWorker({
   config,
   store,
-  send: createWebhookChannel(config.guestWebhookUrl, config.webhookSecret),
+  channels: {
+    sms: createWebhookChannel(config.guestSmsUrl, config.webhookSecret),
+    email: createWebhookChannel(config.guestEmailUrl, config.webhookSecret),
+  },
   log: app.log,
 });
 app.addHook("onClose", () => worker.stop());

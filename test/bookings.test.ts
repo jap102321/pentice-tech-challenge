@@ -29,12 +29,14 @@ async function setup(options: { config?: Partial<Config>; nextCode?: () => strin
   });
   const post = (payload: object) => app.inject({ method: "POST", url: "/bookings", payload });
   const get = (code: string) => app.inject({ method: "GET", url: `/${code}` });
+  const putContact = (reservationId: string, payload: object) =>
+    app.inject({ method: "PUT", url: `/bookings/${encodeURIComponent(reservationId)}/contact`, payload });
   // The bookings that were really saved, found through the generated codes.
   const saved = async () => {
     const records = await Promise.all([...new Set(codes)].map((code) => store.getByCode(code)));
     return records.flatMap((record) => (record ? [record.booking] : []));
   };
-  return { app, codes, post, get, saved };
+  return { app, codes, post, get, putContact, saved };
 }
 
 describe("POST /bookings", () => {
@@ -214,6 +216,59 @@ describe("POST /bookings", () => {
       expect((await post({ ...ana, reservationId })).statusCode).toBe(202);
     }
     expect(await saved()).toHaveLength(4);
+  });
+});
+
+// Where the message goes after a change is tested in delivery.test.ts.
+describe("PUT /bookings/:reservationId/contact", () => {
+  it("changes the contact, and the same contact again changes nothing", async () => {
+    const { post, get, putContact } = await setup({ nextCode: () => "ab12z" });
+    await post(ana);
+
+    const changed = await putContact("R123", sms("+573001234567"));
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toEqual({ reservationId: "R123", status: "pending", contactVersion: 2 });
+    expect((await get("ab12z")).json().guest).toEqual(sms("+573001234567"));
+
+    const repeated = await putContact("R123", sms("+573001234567"));
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toEqual(changed.json());
+  });
+
+  it("is the only way to change a contact: a POST with another one is still a 409", async () => {
+    const { post, putContact } = await setup();
+    await post(ana);
+    await putContact("R123", email("New@Example.com"));
+
+    expect((await post(ana)).statusCode).toBe(409); // the old contact is the different one now
+    expect((await post({ ...ana, guest: "new@example.com" })).statusCode).toBe(200);
+  });
+
+  it("returns 404 for a reservation that does not exist", async () => {
+    const { putContact } = await setup();
+
+    expect((await putContact("R999", sms("+573001234567"))).statusCode).toBe(404);
+  });
+
+  it.each([
+    {}, { channel: "sms" }, { channel: "fax", address: "+573001234567" },
+    sms("3001234567"), sms("ana@example.com"), email("ana"), email("+573001234567"),
+    { ...email("bob@example.com"), name: "Bob" },
+  ])("returns 400 for the contact %j, and changes nothing", async (contact) => {
+    const { post, putContact, saved } = await setup();
+    await post(ana);
+
+    expect((await putContact("R123", contact)).statusCode).toBe(400);
+    expect((await saved()).map((b) => b.guest)).toEqual([email("ana@example.com")]);
+  });
+
+  it("finds every reservationId that POST accepts", async () => {
+    const { post, putContact } = await setup();
+
+    for (const reservationId of ["R 1/2?x=1#é%", "x".repeat(100), "é".repeat(100)]) {
+      expect((await post({ ...ana, reservationId })).statusCode).toBe(202);
+      expect((await putContact(reservationId, sms("+573001234567"))).json()).toMatchObject({ reservationId, contactVersion: 2 });
+    }
   });
 });
 

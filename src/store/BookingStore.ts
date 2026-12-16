@@ -10,7 +10,7 @@ export interface Booking {
 
 // The message for one booking, saved in the same write (outbox). It holds all the worker needs to send it.
 export interface Delivery {
-  messageId: string; // the guest drops repeats by it, so it never changes, not even with a new contact
+  messageId: string; // each address drops repeats by it, so it never changes, not even with a new contact
   code: string;
   reservationId: string;
   contact: Contact; // where to send
