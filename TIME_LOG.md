@@ -56,3 +56,6 @@
 - 2026-12-15 00:00 -0500 | SUMMARY | Last check and its fixes (23:33 to 00:00): 27 min: 19 min of checking, 6 min of reading the findings, 2 min of building. Total logged work: 3 h 51 min. Juan's review of phase 10 is not in this total yet.
 - 2026-12-15 00:02 -0500 | APPROVED | Phase 10 approved
 - 2026-12-15 00:02 -0500 | SUMMARY | Last check and its fixes, final (23:33 to 00:02): 29 min: 19 min of checking, 6 min of reading the findings, 2 min of building, 2 min of review and approval. Total logged work: 3 h 53 min.
+- 2026-12-15 20:24 -0500 | PHASE_START | Change 1, phase 1 (session 5, a new Claude Code session, branch change-1): the team's requirement change, guests get the code by SMS or email and can change their contact before the ack. Contact type and checks, POST and GET, store (changeContact, new delivery fields, old files still load), ack with a contact version.
+- 2026-12-15 20:28 -0500 | PHASE_END | Change 1, phase 1 ready for review, not committed: contact type and checks, POST and GET with a contact, changeContact in one write, three new delivery fields, old store files still load, ack with a contact version (the fake device sends it back). Each new guard was broken once on purpose and a test caught it (17 of 17). 136 tests passing.
+- 2026-12-15 20:30 -0500 | APPROVED | Change 1, phase 1 approved

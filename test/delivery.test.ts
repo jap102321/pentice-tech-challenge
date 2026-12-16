@@ -12,7 +12,7 @@ import { tempStoreFile } from "./tempStoreFile";
 
 const ana = { reservationId: "R123", guest: "ana@example.com" };
 const code = "ab12z"; // every test here makes one booking, with this code
-const theMessage = { messageId: expect.any(String), confirmationCode: code, reservationId: "R123" };
+const theMessage = { messageId: expect.any(String), confirmationCode: code, reservationId: "R123", contactVersion: 1 };
 
 // Short waits, so retries fit in a test. No real rate limit, because the tests poll GET /:code.
 const config = {
@@ -224,7 +224,7 @@ describe("one open request per message", () => {
 });
 
 describe("webhook signature", () => {
-  const body = JSON.stringify({ messageId: "m1", confirmationCode: code, reservationId: "R123" });
+  const body = JSON.stringify({ ...theMessage, messageId: "m1" });
 
   // no_ack, so the device does not try to call a booking server that is not there.
   function setup() {
@@ -264,9 +264,10 @@ describe("deliveries by messageId", () => {
     const app = await buildApp({ config, store, generateCode: () => code });
     await app.inject({ method: "POST", url: "/bookings", payload: ana });
     const messageId = (await store.getByCode(code))!.delivery.messageId;
-    const ack = (id: string) => app.inject({ method: "POST", url: `/deliveries/${id}/ack` });
+    const ack = (id: string, body: object = { contactVersion: 1 }) =>
+      app.inject({ method: "POST", url: `/deliveries/${id}/ack`, payload: body });
     const status = (id: string) => app.inject({ method: "GET", url: `/deliveries/${id}` });
-    return { store, messageId, ack, status };
+    return { app, store, messageId, ack, status };
   }
 
   it("shows where a delivery stands, without the confirmation code", async () => {
@@ -307,6 +308,39 @@ describe("deliveries by messageId", () => {
     expect(first.json()).toEqual({ messageId, status: "delivered" });
     expect(second.statusCode).toBe(200);
     expect((await store.getByCode(code))!.delivery).toMatchObject({ status: "delivered", deliveredAt });
+  });
+
+  it("ignores an ack from the contact before a change, and takes the one from the new contact", async () => {
+    const { store, messageId, ack, status } = await setup();
+    await store.changeContact("R123", { channel: "sms", address: "+573001234567" }, Date.now());
+    const before = (await status(messageId)).json();
+
+    const old = await ack(messageId, { contactVersion: 1 });
+    expect(old.statusCode).toBe(200);
+    expect(old.json()).toEqual({ messageId, status: "pending", ignored: true });
+    expect((await status(messageId)).json()).toEqual(before);
+
+    const current = await ack(messageId, { contactVersion: 2 });
+    expect(current.json()).toEqual({ messageId, status: "delivered" });
+
+    // Still ignored after the delivery is done, with the status it has now.
+    expect((await ack(messageId, { contactVersion: 1 })).json()).toEqual({ messageId, status: "delivered", ignored: true });
+  });
+
+  it.each([[{}], [{ contactVersion: "1" }], [{ contactVersion: 1.5 }], [{ contactVersion: null }]])(
+    "returns 400 for the ack body %j, and changes nothing",
+    async (body) => {
+      const { messageId, ack, status } = await setup();
+
+      expect((await ack(messageId, body)).statusCode).toBe(400);
+      expect((await status(messageId)).json()).toMatchObject({ status: "pending" });
+    },
+  );
+
+  it("returns 400 for an ack with no body", async () => {
+    const { app, messageId } = await setup();
+
+    expect((await app.inject({ method: "POST", url: `/deliveries/${messageId}/ack` })).statusCode).toBe(400);
   });
 
   it("returns 404 for a messageId that does not exist", async () => {

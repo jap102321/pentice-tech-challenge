@@ -11,11 +11,12 @@ const ACK_REQUEST_TIMEOUT_MS = 5000;
 
 const messageSchema = {
   type: "object",
-  required: ["messageId", "confirmationCode", "reservationId"],
+  required: ["messageId", "confirmationCode", "reservationId", "contactVersion"],
   properties: {
     messageId: { type: "string" },
     confirmationCode: { type: "string" },
     reservationId: { type: "string" },
+    contactVersion: { type: "integer" },
   },
 } as const;
 
@@ -43,10 +44,15 @@ export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, log
     parseJson(request, body as string, done);
   });
 
-  async function ack(messageId: string) {
+  async function ack({ messageId, contactVersion }: GuestMessage) {
     try {
       const url = `${serverUrl}/deliveries/${encodeURIComponent(messageId)}/ack`;
-      const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(ACK_REQUEST_TIMEOUT_MS) });
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ contactVersion }),
+        signal: AbortSignal.timeout(ACK_REQUEST_TIMEOUT_MS),
+      });
       await response.body?.cancel();
     } catch (error) {
       // Nothing to repair: with no ack the server sends the message again, and we ack again.
@@ -72,7 +78,7 @@ export function buildGuestSim({ serverUrl, secret, slowMs = DEFAULT_SLOW_MS, log
 
     const ackIsLost = mode === "no_ack" || (mode === "lose_first_ack" && !duplicate);
     // Not awaited: the ack is its own request, after this one is answered.
-    if (!ackIsLost) setImmediate(() => void ack(message.messageId));
+    if (!ackIsLost) setImmediate(() => void ack(message));
     return { received: true };
   });
 

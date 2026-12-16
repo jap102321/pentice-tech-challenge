@@ -1,18 +1,24 @@
 import { writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { backoffMs } from "../src/delivery/backoff";
+import { type Contact, maskContact } from "../src/domain/contact";
 import type { Booking, BookingRecord, Delivery } from "../src/store/BookingStore";
 import { createFileStore } from "../src/store/FileStore";
 import { createMemoryStore } from "../src/store/MemoryStore";
 import { tempStoreFile } from "./tempStoreFile";
 
-const booking: Booking = { code: "ab12z", reservationId: "R123", guest: "ana@example.com", createdAt: 1000 };
+const email: Contact = { channel: "email", address: "ana@example.com" };
+const sms: Contact = { channel: "sms", address: "+573001234567" };
+const booking: Booking = { code: "ab12z", reservationId: "R123", guest: email, createdAt: 1000 };
 const delivery: Delivery = {
   messageId: "m1",
   code: "ab12z",
   reservationId: "R123",
+  contact: email,
+  contactVersion: 1,
   status: "pending",
   attempts: 0,
+  attemptsAtContactChange: 0,
   nextAttemptAt: 1000,
   leaseUntil: null,
   lastError: null,
@@ -88,7 +94,7 @@ describe.each(stores)("delivery state in the %s store", (_name, createStore) => 
     const { store, current } = await setup();
     await store.claimDueDeliveries(1000, 6000);
 
-    expect(await store.ackDelivery("m1", 2000)).toBe(true);
+    expect(await store.ackDelivery("m1", 1, 2000)).toEqual({ status: "delivered", ignored: false });
     await store.retryLater("m1", 1, 7000, "timeout");
 
     expect(await current()).toMatchObject({ status: "delivered", deliveredAt: 2000 });
@@ -100,10 +106,84 @@ describe.each(stores)("delivery state in the %s store", (_name, createStore) => 
     await store.claimDueDeliveries(1000, 6000);
     await store.retryLater("m1", 1, 7000, "timeout");
 
-    expect(await store.ackDelivery("m1", 6500)).toBe(true);
+    expect(await store.ackDelivery("m1", 1, 6500)).toEqual({ status: "delivered", ignored: false });
 
     expect(await current()).toMatchObject({ status: "delivered", deliveredAt: 6500 });
     expect(await store.claimDueDeliveries(7000, 12_000)).toEqual([]);
+  });
+
+  it("moves a delivery in flight to the new contact, due at once, with the same messageId", async () => {
+    const { store } = await setup();
+    await store.claimDueDeliveries(1000, 6000);
+
+    const changed = await store.changeContact("R123", sms, 2000);
+
+    const moved = {
+      ...delivery,
+      contact: sms,
+      contactVersion: 2,
+      attempts: 1,
+      attemptsAtContactChange: 1,
+      nextAttemptAt: 2000,
+      lastError: "contact changed",
+    };
+    expect(changed).toEqual(moved);
+    expect(await store.getByCode("ab12z")).toEqual({ booking: { ...booking, guest: sms }, delivery: moved });
+    expect(await store.claimDueDeliveries(2000, 7000)).toEqual([
+      { ...moved, status: "in_flight", attempts: 2, leaseUntil: 7000 },
+    ]);
+  });
+
+  it("ignores a late failure report from the attempt before a contact change", async () => {
+    const { store, current } = await setup();
+    await store.claimDueDeliveries(1000, 6000);
+    const changed = await store.changeContact("R123", sms, 2000);
+
+    await store.retryLater("m1", 1, 90_000, "late report from the old contact");
+    expect(await current()).toEqual(changed); // still due at once
+
+    const [claimed] = await store.claimDueDeliveries(2000, 7000);
+    await store.retryLater("m1", 1, 90_000, "late report from the old contact");
+    expect(await current()).toEqual(claimed); // the new attempt is still in flight
+  });
+
+  it("ignores an ack from the old contact after a change, and counts the one from the new contact", async () => {
+    const { store, current } = await setup();
+    await store.claimDueDeliveries(1000, 6000);
+    const changed = await store.changeContact("R123", sms, 2000);
+
+    expect(await store.ackDelivery("m1", 1, 3000)).toEqual({ status: "pending", ignored: true });
+    expect(await current()).toEqual(changed);
+
+    expect(await store.ackDelivery("m1", 2, 4000)).toEqual({ status: "delivered", ignored: false });
+    expect(await current()).toMatchObject({ status: "delivered", deliveredAt: 4000 });
+  });
+
+  it("changes nothing when the new contact is the one it has", async () => {
+    const { store } = await setup();
+    const [claimed] = await store.claimDueDeliveries(1000, 6000);
+
+    expect(await store.changeContact("R123", { ...email }, 2000)).toEqual(claimed);
+
+    expect(await store.getByCode("ab12z")).toEqual({ booking, delivery: claimed });
+  });
+
+  it("changes only the booking once the delivery is delivered", async () => {
+    const { store, current } = await setup();
+    await store.claimDueDeliveries(1000, 6000);
+    await store.ackDelivery("m1", 1, 2000);
+    const delivered = await current();
+
+    expect(await store.changeContact("R123", sms, 3000)).toEqual(delivered);
+
+    expect(await store.getByCode("ab12z")).toEqual({ booking: { ...booking, guest: sms }, delivery: delivered });
+    expect(await store.claimDueDeliveries(99_000, 99_999)).toEqual([]);
+  });
+
+  it("returns nothing for a contact change on an unknown reservation", async () => {
+    const { store } = await setup();
+
+    expect(await store.changeContact("R999", sms, 2000)).toBeUndefined();
   });
 
   it("does not let a caller change stored data through a returned object", async () => {
@@ -132,6 +212,37 @@ describe("file store", () => {
     expect(await second.createBooking(booking, delivery)).toMatchObject({ ok: false, conflict: "reservationId" });
   });
 
+  it("sends to the new contact after a restart", async () => {
+    const file = await tempStoreFile();
+    const first = await createFileStore(file);
+    await first.createBooking(booking, delivery);
+    await first.claimDueDeliveries(1000, 6000);
+    const changed = await first.changeContact("R123", sms, 2000);
+
+    const second = await createFileStore(file);
+
+    expect(await second.getByCode("ab12z")).toEqual({ booking: { ...booking, guest: sms }, delivery: changed });
+    expect(await second.claimDueDeliveries(2000, 7000)).toMatchObject([{ contact: sms, contactVersion: 2, attempts: 2 }]);
+  });
+
+  // "Ana" was a valid guest before contacts were checked.
+  it.each([
+    ["Ana@Example.com", email],
+    ["+573001234567", sms],
+    ["Ana", { channel: "sms", address: "Ana" }],
+  ])("loads a file from before contacts had a channel, with the guest %j", async (guest, contact) => {
+    const { contact: _, contactVersion, attemptsAtContactChange, ...oldDelivery } = delivery;
+    const file = await tempStoreFile();
+    await writeFile(file, JSON.stringify([{ booking: { ...booking, guest }, delivery: { ...oldDelivery, attempts: 3 } }]));
+
+    const store = await createFileStore(file);
+
+    expect(await store.getByCode("ab12z")).toEqual({
+      booking: { ...booking, guest: contact },
+      delivery: { ...delivery, contact, attempts: 3 },
+    });
+  });
+
   it("refuses to start on a file that is not valid JSON", async () => {
     const file = await tempStoreFile();
     await writeFile(file, "{ not json");
@@ -153,6 +264,7 @@ describe("file store", () => {
       [record, { ...other, booking: { ...other.booking, reservationId: undefined } }],
       "record 1 has no booking.reservationId",
     ],
+    ["has a booking without a guest", [{ ...record, booking: { ...booking, guest: null } }], "record 0 has no booking.guest"],
     ["has a booking without a delivery", [{ booking }], "record 0 has no delivery.messageId"],
     ["repeats a code", [record, { ...other, booking: { ...other.booking, code: "ab12z" } }], "same booking.code"],
     [
@@ -175,10 +287,15 @@ describe("saving changes", () => {
     const store = createMemoryStore({ persist: async (records) => void saved.push(records) });
 
     await store.claimDueDeliveries(1000, 6000); // nothing is due
-    await store.ackDelivery("unknown", 1000);
+    await store.ackDelivery("unknown", 1, 1000);
+    await store.changeContact("unknown", sms, 1000);
     expect(saved).toHaveLength(0);
 
     await store.createBooking(booking, delivery);
+    expect(saved).toHaveLength(1);
+
+    await store.changeContact("R123", email, 1000); // the contact it has now
+    await store.ackDelivery("m1", 7, 1000); // not the current version
     expect(saved).toHaveLength(1);
   });
 
@@ -227,10 +344,10 @@ describe("saving changes", () => {
     const { store, current, failToSave } = await setup();
     const [claimed] = await store.claimDueDeliveries(1000, 6000);
 
-    await failToSave(() => store.ackDelivery("m1", 2000));
+    await failToSave(() => store.ackDelivery("m1", 1, 2000));
 
     expect(await current()).toEqual(claimed); // in flight, not delivered
-    expect(await store.ackDelivery("m1", 3000)).toBe(true);
+    expect(await store.ackDelivery("m1", 1, 3000)).toEqual({ status: "delivered", ignored: false });
     expect(await current()).toMatchObject({ status: "delivered", deliveredAt: 3000 });
   });
 
@@ -242,6 +359,23 @@ describe("saving changes", () => {
 
     expect(await current()).toEqual(claimed); // in flight, so the worker finds it when its lease ends
     expect(await store.listExpiredLeases(6000)).toEqual([claimed]);
+  });
+
+  it("takes back a contact change when the save fails, in the booking and in the delivery", async () => {
+    const { store, failToSave } = await setup();
+    const [claimed] = await store.claimDueDeliveries(1000, 6000);
+
+    await failToSave(() => store.changeContact("R123", sms, 2000));
+
+    expect(await store.getByCode("ab12z")).toEqual({ booking, delivery: claimed }); // still in flight to the old contact
+    expect(await store.changeContact("R123", sms, 3000)).toMatchObject({ contact: sms, contactVersion: 2 });
+  });
+});
+
+describe("masked contacts", () => {
+  it("shows only the first character of an old address that would not be valid today", () => {
+    expect(maskContact({ channel: "sms", address: "Ana" }).address).toBe("A***");
+    expect(maskContact({ channel: "email", address: "ana@home@example.com" }).address).toBe("a***");
   });
 });
 

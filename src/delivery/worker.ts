@@ -49,12 +49,12 @@ export function startDeliveryWorker({ config, store, send, now = Date.now, log }
   }
 
   async function deliver(delivery: Delivery) {
-    const { messageId, attempts, leaseUntil } = delivery;
+    const { messageId, code, reservationId, contactVersion, attempts, leaseUntil } = delivery;
     log?.info({ messageId, attempt: attempts }, "sending confirmation");
     try {
       // The lease is the only deadline: the request gets what is left of it.
       const timeLeft = Math.max(0, leaseUntil! - now());
-      await send({ messageId, confirmationCode: delivery.code, reservationId: delivery.reservationId }, timeLeft);
+      await send({ messageId, confirmationCode: code, reservationId, contactVersion }, timeLeft);
       // A 2xx is not an ack: the delivery stays in_flight until the ack arrives or the lease ends.
     } catch (error) {
       const reason = reasonOf(error);

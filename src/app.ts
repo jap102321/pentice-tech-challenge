@@ -2,9 +2,23 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import type { Config } from "./config";
 import { CODE_RULE, generateCode, parseCode } from "./domain/code";
+import { CONTACT_RULE, type Contact, maskContact, parseContact, sameContact } from "./domain/contact";
 import { type Booking, type BookingStore, pendingDelivery } from "./store/BookingStore";
 
 const MAX_CODE_ATTEMPTS = 10;
+
+const MAX_ADDRESS_LENGTH = 320;
+
+// Only the shape. parseContact checks the address.
+const contactSchema = {
+  type: "object",
+  required: ["channel", "address"],
+  additionalProperties: false,
+  properties: {
+    channel: { enum: ["sms", "email"] },
+    address: { type: "string", maxLength: MAX_ADDRESS_LENGTH },
+  },
+} as const;
 
 const bookingBodySchema = {
   type: "object",
@@ -13,8 +27,14 @@ const bookingBodySchema = {
   properties: {
     // No white space at either end: " R123" is a typo, not another reservation.
     reservationId: { type: "string", maxLength: 100, pattern: "^\\S([\\s\\S]*\\S)?$" },
-    guest: { type: "string", minLength: 1, maxLength: 320 },
+    guest: { anyOf: [{ type: "string", maxLength: MAX_ADDRESS_LENGTH }, contactSchema] }, // the string is the old form
   },
+} as const;
+
+const ackBodySchema = {
+  type: "object",
+  required: ["contactVersion"],
+  properties: { contactVersion: { type: "integer" } },
 } as const;
 
 export interface AppDeps {
@@ -39,11 +59,13 @@ export async function buildApp(deps: AppDeps) {
   // global: false, so only routes that ask for a limit get one.
   await app.register(rateLimit, { global: false });
 
-  app.post<{ Body: { reservationId: string; guest: string } }>(
+  app.post<{ Body: { reservationId: string; guest: string | Contact } }>(
     "/bookings",
     { schema: { body: bookingBodySchema } },
     async (request, reply) => {
-      const { reservationId, guest } = request.body;
+      const { reservationId } = request.body;
+      const guest = parseContact(request.body.guest);
+      if (!guest) throw httpError(400, CONTACT_RULE);
 
       for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
         const booking: Booking = { code: newCode(), reservationId, guest, createdAt: now() };
@@ -54,7 +76,7 @@ export async function buildApp(deps: AppDeps) {
         if (result.conflict === "reservationId") {
           // Seen before: the same guest gets the current status, another guest is a conflict.
           const { existing } = result;
-          if (existing.booking.guest !== guest) {
+          if (!sameContact(existing.booking.guest, guest)) {
             throw httpError(409, "This reservationId already exists with a different guest");
           }
           const status = existing.delivery.status === "delivered" ? "delivered" : "pending_delivery";
@@ -67,12 +89,19 @@ export async function buildApp(deps: AppDeps) {
   );
 
   // Called by the guest device. No auth: the messageId is a random UUID, so it can't be guessed.
-  app.post<{ Params: { messageId: string } }>("/deliveries/:messageId/ack", async (request) => {
-    const { messageId } = request.params;
-    if (!(await store.ackDelivery(messageId, now()))) throw deliveryNotFound();
-    request.log.info({ messageId }, "delivery acked");
-    return { messageId, status: "delivered" };
-  });
+  app.post<{ Params: { messageId: string }; Body: { contactVersion: number } }>(
+    "/deliveries/:messageId/ack",
+    { schema: { body: ackBodySchema } },
+    async (request) => {
+      const { messageId } = request.params;
+      const { contactVersion } = request.body;
+      const result = await store.ackDelivery(messageId, contactVersion, now());
+      if (!result) throw deliveryNotFound();
+      const { status, ignored } = result;
+      request.log.info({ messageId, contactVersion }, ignored ? "ack from an old contact ignored" : "delivery acked");
+      return ignored ? { messageId, status, ignored } : { messageId, status };
+    },
+  );
 
   // The confirmation code is left out: it only travels to the guest.
   app.get<{ Params: { messageId: string } }>("/deliveries/:messageId", async (request) => {
@@ -125,9 +154,3 @@ function httpError(statusCode: number, message: string) {
 }
 
 const deliveryNotFound = () => httpError(404, "No delivery with this messageId");
-
-// "ana@example.com" -> "a***@example.com". Without an "@" only the first character is kept.
-function maskContact(contact: string): string {
-  const at = contact.lastIndexOf("@");
-  return contact.slice(0, 1) + "***" + (at > 0 ? contact.slice(at) : "");
-}

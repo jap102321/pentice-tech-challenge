@@ -4,6 +4,7 @@ export interface GuestMessage {
   messageId: string;
   confirmationCode: string;
   reservationId: string;
+  contactVersion: number; // the ack sends it back
 }
 
 // Resolves on a 2xx. Rejects on anything else, or with no answer after timeoutMs.
